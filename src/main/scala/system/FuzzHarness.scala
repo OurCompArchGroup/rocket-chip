@@ -7,7 +7,7 @@ import freechips.rocketchip.devices.debug.{Debug, DebugModuleKey}
 import freechips.rocketchip.devices.tilelink._
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.resources.BigIntHexContext
-import freechips.rocketchip.rocket.WithNBigCores
+import freechips.rocketchip.rocket.{RocketCoreConfig, WithNBigCores}
 import freechips.rocketchip.subsystem._
 import freechips.rocketchip.util.AsyncResetReg
 import org.chipsalliance.cde.config.{Config, Parameters}
@@ -79,4 +79,8 @@ class FuzzConfig extends Config(
       zeroDevice = None,
     )
   })
+)
+
+class XSAIConfig extends Config(
+  new RocketCoreConfig(_.copy(haveFSDirty = true)) ++ new FuzzConfig
 )

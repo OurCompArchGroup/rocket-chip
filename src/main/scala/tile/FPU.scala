@@ -992,7 +992,7 @@ class FPU(cfg: FPUParams)(implicit p: Parameters) extends FPUModule()(p) {
   // toint responds in the MEM stage, so an incoming toint can induce a structural hazard against inflight FMAs
   io.cp_req.ready := !(cp_ctrl.toint && wen =/= 0.U) && !divSqrt_inFlight
 
-  val wb_toint_valid = wb_reg_valid && wb_ctrl.toint
+  val wb_toint_valid = wb_reg_valid && wb_ctrl.toint && (!coreParams.haveFSDirty.B || wb_ctrl.wflags)
   val wb_toint_exc = RegEnable(fpiu.io.out.bits.exc, mem_ctrl.toint)
   io.fcsr_flags.valid := wb_toint_valid || divSqrt_wen || wen(0)
   io.fcsr_flags.bits :=

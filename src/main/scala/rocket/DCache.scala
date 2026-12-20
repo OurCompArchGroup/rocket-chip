@@ -987,13 +987,10 @@ class DCacheModule(outer: DCache) extends HellaCacheModule(outer) {
     difftest.coreid := 0.U
     difftest.index  := 0.U
     difftest.valid  := resp.valid && !resp.bits.has_data
-    // 8-byte aligned request
-    difftest.addr   := resp.bits.addr
-    val mask = Wire(UInt(8.W))
-    mask := (1.U(9.W) << (1.U(4.W) << resp.bits.size)) - 1.U
-    val masked_data = FillInterleaved(8, mask) & resp.bits.store_data
-    difftest.data   := masked_data
-    difftest.mask   := mask
+    // Report the active byte lanes relative to the aligned 8-byte store beat.
+    difftest.addr   := (resp.bits.addr >> 3) << 3
+    difftest.data   := FillInterleaved(8, pstore1_mask) & resp.bits.store_data
+    difftest.mask   := pstore1_mask
   }
 
   // AMOs
