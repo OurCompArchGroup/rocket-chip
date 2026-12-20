@@ -2,7 +2,8 @@ package freechips.rocketchip.system
 
 
 import chisel3._
-import difftest.HasDiffTestInterfaces
+import difftest.{DifftestTopIO, HasDiffTestInterfaces, UARTIO}
+import freechips.rocketchip.tilelink.TLFragmenter
 import freechips.rocketchip.devices.debug.{Debug, DebugModuleKey}
 import freechips.rocketchip.devices.tilelink._
 import freechips.rocketchip.diplomacy._
@@ -20,11 +21,24 @@ class ExampleFuzzSystem(implicit p: Parameters) extends RocketSubsystem
   val bootROM  = p(BootROMLocated(location)).map { BootROM.attach(_, this, CBUS) }
   val maskROMs = p(MaskROMLocated(location)).map { MaskROM.attach(_, this, CBUS) }
 
+  private val bus = locateTLBusWrapper(CBUS)
+  private val uartDomain = bus.generateSynchronousDomain("uartlite")
+  val uartLite = uartDomain { LazyModule(new TLUARTLite(0x40600000L, bus.beatBytes)) }
+  uartLite.node := bus.coupleTo("uartlite") { TLFragmenter(bus, Some("UARTLite")) := _ }
+  val uartPort = uartDomain { InModuleBody {
+    val port = IO(new UARTIO)
+    port <> uartLite.module.uart
+    port
+  }}
+
   override lazy val module = new ExampleFuzzSystemImp(this)
 }
 
 class ExampleFuzzSystemImp[+L <: ExampleFuzzSystem](_outer: L) extends RocketSubsystemModuleImp(_outer)
-  with HasRTCModuleImp
+  with HasRTCModuleImp {
+  val uart = IO(new UARTIO)
+  uart <> _outer.uartPort.getWrappedValue
+}
 
 class ExampleFuzzSystemSim(implicit p: Parameters) extends Module with HasDiffTestInterfaces {
   val ldut = LazyModule(new ExampleFuzzSystem)
@@ -34,6 +48,10 @@ class ExampleFuzzSystemSim(implicit p: Parameters) extends Module with HasDiffTe
   // Allow the debug ndreset to reset the dut, but not until the initial reset has completed
   val dut_reset = (reset.asBool | ldut.debug.map { debug => AsyncResetReg(debug.ndreset) }.getOrElse(false.B)).asBool
   ldut.io_clocks.get.elements.values.foreach(_.reset := dut_reset)
+
+  val uart = IO(new UARTIO)
+  uart <> dut.uart
+  override def connectTopIOs(top: DifftestTopIO): Unit = { top.uart <> uart }
 
   SimAXIMem.connectMem(ldut)
   val success = WireInit(false.B)
