@@ -313,3 +313,21 @@ object emulator extends Cross[Emulator](
   ("freechips.rocketchip.system.TestHarness", "freechips.rocketchip.system.LitexConfigBig8x4"),
   ("freechips.rocketchip.system.TestHarness", "freechips.rocketchip.system.LitexConfigBig8x8"),
 )
+
+// Build CoupledL2 and Utility against Rocket's Scala and Chisel.
+object xsai extends SbtModule with HasChisel {
+  def scalaVersion = T(v.scala)
+  def chiselIvy = Some(v.chisel._1)
+  def chiselPluginIvy = Some(v.chisel._2)
+  override def millSourcePath = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "xsai"
+  override def moduleDeps = Seq(rocketchip)
+  override def scalacOptions = T(super.scalacOptions() ++ Agg("-language:reflectiveCalls", "-Ymacro-annotations"))
+  override def sources = T.sources {
+    val deps = millSourcePath / os.up / "dependencies"
+    val cache = deps / "XSAICache" / "src" / "main" / "scala"
+    // ValidIOBroadcast uses a legacy Diplomacy API and is unused here.
+    val util = os.walk(deps / "utility" / "src" / "main" / "scala")
+      .filter(f => f.ext == "scala" && f.last != "DiplomacyWidget.scala")
+    super.sources() ++ (util ++ Seq(cache / "coupledL2", cache / "xscache")).map(PathRef(_))
+  }
+}
