@@ -37,7 +37,9 @@ class MStatus extends Bundle {
   val sxl = UInt(2.W)
   val uxl = UInt(2.W)
   val sd_rv32 = Bool()
-  val zero1 = UInt(8.W)
+  val zero1_hi = UInt(4.W)
+  val ms = UInt(2.W)
+  val zero1_lo = UInt(2.W)
   val tsr = Bool()
   val tw = Bool()
   val tvm = Bool()
@@ -389,9 +391,14 @@ class CSRFile(
   hasBeu: Boolean = false)(implicit p: Parameters)
     extends CoreModule()(p)
     with HasCoreParameters {
+  private val extPlugins = p(RocketExtPluginsKey)
+  private val extEnableCsr = extPlugins.exists(_.enableExtCsr)
+  private val extEnableMstatusMS = extPlugins.exists(_.enableMstatusMS)
+
   val io = IO(new CSRFileIO(hasBeu) {
     val customCSRs = Vec(CSRFile.this.customCSRs.size, new CustomCSRIO)
     val roccCSRs = Vec(CSRFile.this.roccCSRs.size, new CustomCSRIO)
+    val extCsr = Option.when(extEnableCsr || extEnableMstatusMS)(new RocketExtCsrIO(xLen))
   })
 
   io.rw_stall := false.B
@@ -774,6 +781,9 @@ class CSRFile(
     read_sstatus.xs := io.status.xs
     read_sstatus.fs := io.status.fs
     read_sstatus.vs := io.status.vs
+    if (extEnableMstatusMS) {
+      read_sstatus.ms := io.status.ms
+    }
     read_sstatus.spp := io.status.spp
     read_sstatus.spie := io.status.spie
     read_sstatus.sie := io.status.sie
@@ -933,9 +943,16 @@ class CSRFile(
     io_dec.rocc_illegal := io.status.xs === 0.U || reg_mstatus.v && reg_vsstatus.xs === 0.U || !reg_misa('x'-'a')
     val csr_addr_legal = reg_mstatus.prv >= CSR.mode(addr) ||
       usingHypervisor.B && !reg_mstatus.v && reg_mstatus.prv === PRV.S.U && CSR.mode(addr) === PRV.H.U
-    val csr_exists = decodeAny(read_mapping)
+    val ext_csr_hit = io.extCsr.map { c =>
+      c.decAddr := addr
+      c.decHit
+    }.getOrElse(false.B)
+    val ext_csr_illegal = ext_csr_hit && extEnableMstatusMS.B &&
+      (io.status.ms === 0.U || reg_mstatus.v && reg_vsstatus.ms === 0.U)
+    val csr_exists = decodeAny(read_mapping) || ext_csr_hit
     io_dec.read_illegal := !csr_addr_legal ||
       !csr_exists ||
+      ext_csr_illegal ||
       ((addr === CSRs.satp.U || addr === CSRs.hgatp.U) && !allow_sfence_vma) ||
       is_counter && !allow_counter ||
       decodeFast(debug_csrs.keys.toList) && !reg_debug ||
@@ -1015,7 +1032,8 @@ class CSRFile(
   io.trap_return := insn_ret
   io.singleStep := reg_dcsr.step && !reg_debug
   io.status := reg_mstatus
-  io.status.sd := io.status.fs.andR || io.status.xs.andR || io.status.vs.andR
+  io.status.sd := io.status.fs.andR || io.status.xs.andR || io.status.vs.andR ||
+    (if (extEnableMstatusMS) io.status.ms.andR else false.B)
   io.status.debug := reg_debug
   io.status.isa := reg_misa
   io.status.uxl := (if (usingUser) log2Ceil(xLen) - 4 else 0).U
@@ -1028,7 +1046,8 @@ class CSRFile(
   io.hstatus := reg_hstatus
   io.hstatus.vsxl := (if (usingSupervisor) log2Ceil(xLen) - 4 else 0).U
   io.gstatus := reg_vsstatus
-  io.gstatus.sd := io.gstatus.fs.andR || io.gstatus.xs.andR || io.gstatus.vs.andR
+  io.gstatus.sd := io.gstatus.fs.andR || io.gstatus.xs.andR || io.gstatus.vs.andR ||
+    (if (extEnableMstatusMS) io.gstatus.ms.andR else false.B)
   io.gstatus.uxl := (if (usingUser) log2Ceil(xLen) - 4 else 0).U
   io.gstatus.sd_rv32 := (xLen == 32).B && io.gstatus.sd
 
@@ -1189,7 +1208,22 @@ class CSRFile(
     io.value := reg
   }
 
-  io.rw.rdata := Mux1H(for ((k, v) <- read_mapping) yield decoded_addr(k) -> v)
+  val base_rdata = Mux1H(for ((k, v) <- read_mapping) yield decoded_addr(k) -> v)
+  io.rw.rdata := io.extCsr.map(c => Mux(c.hit, c.rdata, base_rdata)).getOrElse(base_rdata)
+  io.extCsr.foreach { c =>
+    c.addr          := io.rw.addr
+    c.wen           := false.B
+    c.wdata         := wdata
+    c.mstatusMsOff  := (io.status.ms === 0.U)
+    c.vsstatusMsOff := (reg_vsstatus.ms === 0.U)
+    c.virtMode      := reg_mstatus.v
+    if (extEnableMstatusMS) {
+      when (c.setMs.valid) {
+        reg_mstatus.ms := c.setMs.bits
+        when (reg_mstatus.v) { reg_vsstatus.ms := c.setMs.bits }
+      }
+    }
+  }
 
   // cover access to register
   val coverable_counters = read_mapping.filterNot { case (k, _) =>
@@ -1271,6 +1305,10 @@ class CSRFile(
 
       if (usingSupervisor || usingFPU) reg_mstatus.fs := formFS(new_mstatus.fs)
       reg_mstatus.vs := formVS(new_mstatus.vs)
+      if (extEnableMstatusMS) reg_mstatus.ms := new_mstatus.ms
+    }
+    io.extCsr.foreach { c =>
+      c.wen := c.hit
     }
     when (decoded_addr(CSRs.misa)) {
       val mask = isaStringToMask(isaMaskString).U(xLen.W)
@@ -1363,6 +1401,7 @@ class CSRFile(
         reg_mstatus.spp := new_sstatus.spp
         reg_mstatus.fs := formFS(new_sstatus.fs)
         reg_mstatus.vs := formVS(new_sstatus.vs)
+        if (extEnableMstatusMS) reg_mstatus.ms := new_sstatus.ms
         if (usingVM) {
           reg_mstatus.mxr := new_sstatus.mxr
           reg_mstatus.sum := new_sstatus.sum

@@ -153,6 +153,7 @@ trait HasRocketCoreIO extends HasRocketCoreParameters {
     val wfi = Output(Bool())
     val traceStall = Input(Bool())
     val vector = if (usingVector) Some(Flipped(new VectorCoreIO)) else None
+    val ext = Option.when(p(RocketExtPluginsKey).exists(pl => pl.enableExtExec || pl.enableExtCsr || pl.enableMstatusMS))(new RocketExtCoreIO(coreParams.xLen))
     val trace_core_ingress = if (rocketParams.enableTraceCoreIngress) Some(Output(new TraceCoreInterface(traceIngressParams))) else None
   })
 }
@@ -357,6 +358,45 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
   val id_set_vconfig = Seq(Instructions.VSETVLI, Instructions.VSETIVLI, Instructions.VSETVL).map(_ === id_inst(0)).orR && usingVector.B
 
   id_ctrl.vec := false.B
+  id_ctrl.ext := false.B
+  val extDecodeRows = p(RocketExtPluginsKey).flatMap(_.decodeTable(p))
+  if (extDecodeRows.nonEmpty) {
+    val extDefault = List(N, N, N, N)
+    val extTable = extDecodeRows.map { r =>
+      r.pat -> List(Y, if (r.src1Ren) Y else N, if (r.src2Ren) Y else N, if (r.rfWen) Y else N)
+    }
+    val extHit :: extRxs1 :: extRxs2 :: extWxd :: Nil =
+      DecodeLogic(id_inst(0), extDefault, extTable).map(_.asBool)
+    when (extHit) {
+      id_ctrl.legal := true.B
+      id_ctrl.fp := false.B
+      id_ctrl.rocc := false.B
+      id_ctrl.branch := false.B
+      id_ctrl.jal := false.B
+      id_ctrl.jalr := false.B
+      id_ctrl.rxs2 := extRxs2
+      id_ctrl.rxs1 := extRxs1
+      id_ctrl.sel_alu2 := A2_ZERO
+      id_ctrl.sel_alu1 := A1_RS1
+      id_ctrl.alu_dw := DW_XPR
+      id_ctrl.alu_fn := FN_ADD
+      id_ctrl.mem := false.B
+      id_ctrl.rfs1 := false.B
+      id_ctrl.rfs2 := false.B
+      id_ctrl.rfs3 := false.B
+      id_ctrl.wfd := false.B
+      id_ctrl.mul := false.B
+      id_ctrl.div := false.B
+      id_ctrl.wxd := extWxd
+      id_ctrl.csr := CSR.N
+      id_ctrl.fence_i := false.B
+      id_ctrl.fence := false.B
+      id_ctrl.amo := false.B
+      id_ctrl.dp := false.B
+      id_ctrl.vec := false.B
+      id_ctrl.ext := true.B
+    }
+  }
   if (usingVector) {
     val v_decode = rocketParams.vector.get.decoder(p)
     v_decode.io.inst := id_inst(0)
@@ -671,8 +711,8 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
     mem_br_taken := alu.io.cmp_out
 
 
-    when (ex_ctrl.rxs2 && (ex_ctrl.mem || ex_ctrl.rocc || ex_sfence)) {
-      val size = Mux(ex_ctrl.rocc, log2Ceil(xLen/8).U, ex_reg_mem_size)
+    when (ex_ctrl.rxs2 && (ex_ctrl.mem || ex_ctrl.rocc || ex_ctrl.ext || ex_sfence)) {
+      val size = Mux(ex_ctrl.rocc || ex_ctrl.ext, log2Ceil(xLen/8).U, ex_reg_mem_size)
       mem_reg_rs2 := new StoreGen(size, 0.U, ex_rs(1), coreDataBytes).data
     }
     if (usingVector) { when (ex_reg_set_vconfig) {
@@ -721,7 +761,7 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
     wb_ctrl := mem_ctrl
     wb_reg_sfence := mem_reg_sfence
     wb_reg_wdata := Mux(!mem_reg_xcpt && mem_ctrl.fp && mem_ctrl.wxd, io.fpu.toint_data, mem_int_wdata)
-    when (mem_ctrl.rocc || mem_reg_sfence || mem_reg_set_vconfig) {
+    when (mem_ctrl.rocc || mem_ctrl.ext || mem_reg_sfence || mem_reg_set_vconfig) {
       wb_reg_rs2 := mem_reg_rs2
     }
     wb_reg_cause := mem_cause
@@ -737,8 +777,38 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
     wb_reg_set_vconfig := mem_reg_set_vconfig
   }
 
+  val replay_wb_common = io.dmem.s2_nack || wb_reg_replay
+  val wb_ext_req_valid = io.ext.isDefined.B && wb_reg_valid && wb_ctrl.ext && !replay_wb_common && !wb_reg_xcpt
+  val wb_ext_resp_valid = WireDefault(true.B)
+  val wb_ext_rd_data = WireDefault(0.U(xLen.W))
+  val wb_ext_xcpt = WireDefault(false.B)
+  val wb_ext_cause = WireDefault(Causes.illegal_instruction.U)
+  val wb_ext_tval = WireDefault(0.U(xLen.W))
+  io.ext.foreach { ext =>
+    ext.exec.req.valid     := wb_ext_req_valid
+    ext.exec.req.bits.inst := wb_reg_inst
+    ext.exec.req.bits.rs1  := wb_reg_wdata
+    ext.exec.req.bits.rs2  := wb_reg_rs2
+    ext.exec.req.bits.pc   := wb_reg_pc(vaddrBitsExtended-1, 0).sextTo(xLen)
+    ext.dmemOrdered        := io.dmem.ordered
+    ext.hartId             := io.hartid
+    csr.io.extCsr.foreach(_ <> ext.csr)
+
+    val r = ext.exec.resp
+    wb_ext_resp_valid := r.valid
+    wb_ext_rd_data    := r.bits.rdData
+    wb_ext_xcpt       := wb_ext_req_valid && r.valid && r.bits.hasException
+    wb_ext_cause := Mux(r.bits.illegalInstr, Causes.illegal_instruction.U,
+                    Mux(r.bits.virtualInstr, Causes.virtual_instruction.U,
+                    Mux(r.bits.guestPageFault, Mux(r.bits.isStore, Causes.store_guest_page_fault.U, Causes.load_guest_page_fault.U),
+                    Mux(r.bits.pageFault, Mux(r.bits.isStore, Causes.store_page_fault.U, Causes.load_page_fault.U),
+                    Mux(r.bits.isStore, Causes.store_access.U, Causes.load_access.U)))))
+    wb_ext_tval := Mux(r.bits.illegalInstr || r.bits.virtualInstr, wb_reg_raw_inst, encodeVirtualAddress(wb_reg_wdata, wb_reg_wdata))
+  }
+
   val (wb_xcpt, wb_cause) = checkExceptions(List(
     (wb_reg_xcpt,  wb_reg_cause),
+    (wb_ext_xcpt,  wb_ext_cause),
     (wb_reg_valid && wb_ctrl.mem && io.dmem.s2_xcpt.ma.st, Causes.misaligned_store.U),
     (wb_reg_valid && wb_ctrl.mem && io.dmem.s2_xcpt.ma.ld, Causes.misaligned_load.U),
     (wb_reg_valid && wb_ctrl.mem && io.dmem.s2_xcpt.pf.st, Causes.store_page_fault.U),
@@ -766,11 +836,11 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
   val wb_pc_valid = wb_reg_valid || wb_reg_replay || wb_reg_xcpt
   val wb_wxd = wb_reg_valid && wb_ctrl.wxd
   val wb_set_sboard = wb_ctrl.div || wb_dcache_miss || wb_ctrl.rocc || wb_ctrl.vec
-  val replay_wb_common = io.dmem.s2_nack || wb_reg_replay
   val replay_wb_rocc = wb_reg_valid && wb_ctrl.rocc && !io.rocc.cmd.ready
   val replay_wb_csr: Bool = wb_reg_valid && csr.io.rw_stall
   val replay_wb_vec = wb_reg_valid && io.vector.map(_.wb.replay).getOrElse(false.B)
-  val replay_wb = replay_wb_common || replay_wb_rocc || replay_wb_csr || replay_wb_vec
+  val replay_wb_ext = wb_ext_req_valid && !wb_ext_resp_valid
+  val replay_wb = replay_wb_common || replay_wb_rocc || replay_wb_csr || replay_wb_vec || replay_wb_ext
   take_pc_wb := replay_wb || wb_xcpt || csr.io.eret || wb_reg_flush_pipe
 
   // writeback arbitration
@@ -832,8 +902,9 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
   val rf_wdata = Mux(dmem_resp_valid && dmem_resp_xpu && dmem_resp_waddr =/= 0.U, io.dmem.resp.bits.data(xLen-1, 0),
                  Mux(ll_wen, ll_wdata,
                  Mux(wb_ctrl.csr =/= CSR.N, csr.io.rw.rdata,
+                 Mux(wb_ctrl.ext, wb_ext_rd_data,
                  Mux(wb_ctrl.mul, mul.map(_.io.resp.bits.data).getOrElse(wb_reg_wdata),
-                 wb_reg_wdata))))
+                 wb_reg_wdata)))))
   when (rf_wen) { rf.write(rf_waddr, rf_wdata) }
   if (true) {
     val difftest = DifftestModule(new DiffPhyIntRegState(32))
@@ -888,7 +959,7 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
   val tval_inst = wb_reg_cause === Causes.illegal_instruction.U
   val tval_valid = wb_xcpt && (tval_any_addr || tval_inst)
   csr.io.gva := wb_xcpt && (tval_any_addr && csr.io.status.v || tval_dmem_addr && wb_reg_hls_or_dv)
-  csr.io.tval := Mux(tval_valid, encodeVirtualAddress(wb_reg_wdata, wb_reg_wdata), 0.U)
+  csr.io.tval := Mux(wb_ext_xcpt, wb_ext_tval, Mux(tval_valid, encodeVirtualAddress(wb_reg_wdata, wb_reg_wdata), 0.U))
   val (htval, mhtinst_read_pseudo) = {
     val htval_valid_imem = wb_reg_xcpt && wb_reg_cause === Causes.fetch_guest_page_fault.U
     val htval_imem = Mux(htval_valid_imem, io.imem.gpa.bits, 0.U)
@@ -1029,7 +1100,7 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
   sboard.set(wb_set_sboard && wb_wen, wb_waddr)
 
   // stall for RAW/WAW hazards on CSRs, loads, AMOs, and mul/div in execute stage.
-  val ex_cannot_bypass = ex_ctrl.csr =/= CSR.N || ex_ctrl.jalr || ex_ctrl.mem || ex_ctrl.mul || ex_ctrl.div || ex_ctrl.fp || ex_ctrl.rocc || ex_ctrl.vec
+  val ex_cannot_bypass = ex_ctrl.csr =/= CSR.N || ex_ctrl.jalr || ex_ctrl.mem || ex_ctrl.mul || ex_ctrl.div || ex_ctrl.fp || ex_ctrl.rocc || ex_ctrl.vec || ex_ctrl.ext
   val data_hazard_ex = ex_ctrl.wxd && checkHazards(hazard_targets, _ === ex_waddr)
   val fp_data_hazard_ex = id_ctrl.fp && ex_ctrl.wfd && checkHazards(fp_hazard_targets, _ === ex_waddr)
   val id_ex_hazard = ex_reg_valid && (data_hazard_ex && ex_cannot_bypass || fp_data_hazard_ex)
@@ -1038,7 +1109,7 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
   val mem_mem_cmd_bh =
     if (fastLoadWord) (!fastLoadByte).B && mem_reg_slow_bypass
     else true.B
-  val mem_cannot_bypass = mem_ctrl.csr =/= CSR.N || mem_ctrl.mem && mem_mem_cmd_bh || mem_ctrl.mul || mem_ctrl.div || mem_ctrl.fp || mem_ctrl.rocc || mem_ctrl.vec
+  val mem_cannot_bypass = mem_ctrl.csr =/= CSR.N || mem_ctrl.mem && mem_mem_cmd_bh || mem_ctrl.mul || mem_ctrl.div || mem_ctrl.fp || mem_ctrl.rocc || mem_ctrl.vec || mem_ctrl.ext
   val data_hazard_mem = mem_ctrl.wxd && checkHazards(hazard_targets, _ === mem_waddr)
   val fp_data_hazard_mem = id_ctrl.fp && mem_ctrl.wfd && checkHazards(fp_hazard_targets, _ === mem_waddr)
   val id_mem_hazard = mem_reg_valid && (data_hazard_mem && mem_cannot_bypass || fp_data_hazard_mem)
@@ -1075,12 +1146,15 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
   // Drain pending flag updates before a status write can clear FS.
   val id_writes_fs = coreParams.haveFSDirty.B && !id_csr_ren &&
     id_inst(0)(31,20).isOneOf(CSRs.mstatus.U, CSRs.sstatus.U, CSRs.vsstatus.U)
+  val id_ext_inflight = io.ext.isDefined.B &&
+    (ex_reg_valid && ex_ctrl.ext || mem_reg_valid && mem_ctrl.ext || wb_reg_valid && wb_ctrl.ext)
   val ctrl_stalld =
     id_ex_hazard || id_mem_hazard || id_wb_hazard || id_sboard_hazard ||
     id_vconfig_hazard ||
     csr.io.singleStep && (ex_reg_valid || mem_reg_valid || wb_reg_valid) ||
     id_csr_en && (csr.io.decode(0).fp_csr || id_writes_fs) && !io.fpu.fcsr_rdy ||
     id_csr_en && csr.io.decode(0).vector_csr && id_vec_busy ||
+    id_csr_en && id_ext_inflight ||
     id_ctrl.fp && id_stall_fpu ||
     id_ctrl.mem && dcache_blocked || // reduce activity during D$ misses
     id_ctrl.rocc && rocc_blocked || // reduce activity while RoCC is busy

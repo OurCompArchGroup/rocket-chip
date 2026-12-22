@@ -142,6 +142,8 @@ class RocketTile private(
   vector_unit.foreach(vu => tlMasterXbar.node :=* vu.atlNode)
   vector_unit.foreach(vu => tlOtherMastersNode :=* vu.tlNode)
 
+  p(RocketExtPluginsKey).foreach(_.onTileLazyElaborated(this)(p))
+
 
   ResourceBinding {
     Resource(cpuDevice, "reg").bind(ResourceAddress(tileId))
@@ -170,6 +172,10 @@ class RocketTileModuleImp(outer: RocketTile) extends BaseTileModuleImp(outer)
   outer.vector_unit.foreach { v =>
     core.io.vector.get <> v.module.io.core
     v.module.io.tlb <> outer.dcache.module.io.tlb_port
+  }
+
+  core.io.ext.foreach { extIO =>
+    outer.p(RocketExtPluginsKey).foreach(_.onTileImpElaborated(this, extIO)(outer.p))
   }
 
   // reset vector is connected in the Frontend to s2_pc

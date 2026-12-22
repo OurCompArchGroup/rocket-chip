@@ -46,6 +46,7 @@ class IntCtrlSigs(implicit val p: Parameters) extends Bundle {
   val amo = Bool()
   val dp = Bool()
   val vec = Bool()
+  val ext = Bool()
 
   def default: List[BitPat] =
                 //           jal                                                           renf1               fence.i
