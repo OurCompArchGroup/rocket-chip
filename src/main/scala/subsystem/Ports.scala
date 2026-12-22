@@ -44,6 +44,11 @@ case class SlavePortParams(beatBytes: Int, idBits: Int, sourceBits: Int)
 // if incohBase is set, creates an incoherent alias for the region that hangs off the sbus
 case class MemoryPortParams(master: MasterPortParams, nMemoryChannels: Int, incohBase: Option[BigInt] = None)
 
+/** Optional memory-side bridge, for systems terminating coherence at the AXI port. */
+trait MemoryPortBridge {
+  def connect(in: freechips.rocketchip.tilelink.TLOutwardNode, out: AXI4SlaveNode)(implicit p: Parameters): Unit
+}
+case object MemoryPortBridgeKey extends Field[Option[MemoryPortBridge]](None)
 case object ExtMem extends Field[Option[MemoryPortParams]](None)
 case object ExtBus extends Field[Option[MasterPortParams]](None)
 case object ExtIn extends Field[Option[SlavePortParams]](None)
@@ -104,16 +109,17 @@ trait CanHaveMasterAXI4MemPort { this: BaseSubsystem =>
       })
     })
 
-    mbus.coupleTo(s"memory_controller_port_named_$portName") {
+    mbus.coupleTo(s"memory_controller_port_named_$portName") { bus =>
       // Disable monitors on this connection since the class with this trait (i.e. DigitalTop) doesn't provide an
       // implicit clock for the monitor.
-      (DisableMonitors { implicit p => memAXI4Node := AXI4UserYanker() }
-        := AXI4IdIndexer(idBits)
-        := TLToAXI4()
-        := TLWidthWidget(mbus.beatBytes)
-        := mem_bypass_xbar
-        := _
-      )
+      val input = TLWidthWidget(mbus.beatBytes)
+      input := mem_bypass_xbar := bus
+      p(MemoryPortBridgeKey) match {
+        case Some(bridge) => bridge.connect(input, memAXI4Node)
+        case None =>
+          DisableMonitors { implicit p => memAXI4Node := AXI4UserYanker() } :=
+            AXI4IdIndexer(idBits) := TLToAXI4() := input
+      }
     }
   }
 
