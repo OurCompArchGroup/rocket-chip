@@ -1,4 +1,4 @@
-FUZZ_TOP  = freechips.rocketchip.system.FuzzMain
+FUZZ_TOP = freechips.rocketchip.system.RocketL2Main
 BUILD_DIR = $(abspath ./build)
 
 RTL_DIR    = $(BUILD_DIR)/rtl
@@ -40,10 +40,12 @@ $(BOOTROM_IMG): $(BOOTROM_SRC)
 
 bootrom: $(BOOTROM_IMG)
 
-SCALA_FILE = $(shell find ./src/main/scala -name '*.scala')
+SCALA_FILE = $(shell find ./src/main/scala xsai/src/main/scala \
+  dependencies/XSAICache/src/main/scala/coupledL2 \
+  dependencies/XSAICache/src/main/scala/xscache dependencies/utility/src/main/scala -name '*.scala')
 
-$(TOP_V): $(SCALA_FILE) $(BOOTROM_IMG)
-	mill -i rocketchip.runMain $(FUZZ_TOP) $(CHISEL_ARGS)
+$(TOP_V): build.sc Makefile $(SCALA_FILE) $(BOOTROM_IMG)
+	mill -i xsai.runMain $(FUZZ_TOP) $(CHISEL_ARGS)
 ifeq ($(CHISEL_TARGET),systemverilog)
 	@cp src/main/resources/vsrc/EICG_wrapper.v $(RTL_DIR)
 	@sed -i 's/UNOPTFLAT/LATCH/g' $(RTL_DIR)/EICG_wrapper.v
