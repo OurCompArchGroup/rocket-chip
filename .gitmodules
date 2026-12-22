@@ -14,3 +14,9 @@
 	path = dependencies/diplomacy
 	url = https://github.com/chipsalliance/diplomacy.git
 	branch = master
+[submodule "dependencies/XSAICache"]
+	path = dependencies/XSAICache
+	url = https://github.com/OpenXiangShan/XSAICache
+[submodule "dependencies/utility"]
+	path = dependencies/utility
+	url = https://github.com/OpenXiangShan/Utility.git
