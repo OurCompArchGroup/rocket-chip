@@ -2,7 +2,7 @@ package freechips.rocketchip.system
 
 import chisel3._
 import chisel3.util.log2Ceil
-import org.chipsalliance.cde.config.{Config, Parameters}
+import org.chipsalliance.cde.config.{Config, Field, Parameters}
 import org.chipsalliance.diplomacy.lazymodule._
 import freechips.rocketchip.amba.axi4.{AXI4SlaveNode, AXI4Buffer}
 import freechips.rocketchip.diplomacy.{IdRange, TransferSizes}
@@ -15,22 +15,30 @@ import xscache.chi.{CHIIssue, Issue}
 import utility.{LogUtilsOptionsKey, LogUtilsOptions, PerfCounterOptionsKey, PerfCounterOptions, XSPerfLevel, ChiselDB, Constantin}
 import top.NoLLCCHI2AXI
 
+trait RocketL2MatrixPort {
+  def connect(l2: CoupledL2, upstream: TLNode)(implicit p: Parameters): Unit
+}
+
+case object RocketL2MatrixPortKey extends Field[Option[RocketL2MatrixPort]](None)
+
 object RocketL2 extends MemoryPortBridge {
   def connect(in: TLOutwardNode, out: AXI4SlaveNode)(implicit p: Parameters): Unit = {
     require(out.portParams.size == 1 && p(CacheBlockBytes) == 64)
     val mem = out.portParams.head
     require(mem.beatBytes == 32 && mem.slaves.size == 1)
     val dram = mem.slaves.head
+    val matrixPort = p(RocketL2MatrixPortKey)
     val l2Banks = 8
 
     val params = p.alterPartial {
       case L2ParamKey => L2Param(sets = 512, ways = 8,
         enableMCP2 = false,
+        respField = if (matrixPort.isDefined) Seq(AmeIndexField()) else Nil,
         clientCaches = Seq(L1Param(sets = (64 / l2Banks).max(1), ways = 4)),
         enablePerf = false, enableRollingDB = false, enableMonitor = false,
         enableTLLog = false, enableCHILog = false, elaboratedTopDown = false,
         FPGAPlatform = true)
-      case EnableMatrix => false
+      case EnableMatrix => matrixPort.isDefined
       case EnableL2ClockGate => false
       case CHIIssue => Issue.Eb
       case BankBitsKey => log2Ceil(l2Banks)
@@ -64,6 +72,7 @@ object RocketL2 extends MemoryPortBridge {
 
     val l2UpstreamXbar = TLXbar()
     l2UpstreamXbar := wide
+    matrixPort.foreach(_.connect(l2, l2UpstreamXbar)(params))
     l2.managerNode := TLXbar() :=* BankBinder(l2Banks, 64) :*= l2.node :*= l2UpstreamXbar
 
     out := AXI4Buffer() := bridge.axi4node
