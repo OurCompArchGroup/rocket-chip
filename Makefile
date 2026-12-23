@@ -40,12 +40,24 @@ $(BOOTROM_IMG): $(BOOTROM_SRC)
 
 bootrom: $(BOOTROM_IMG)
 
-SCALA_FILE = $(shell find ./src/main/scala xsai/src/main/scala \
+ROCKET_MODULE = xsai
+SCALA_DIRS = ./src/main/scala xsai/src/main/scala \
   dependencies/XSAICache/src/main/scala/coupledL2 \
-  dependencies/XSAICache/src/main/scala/xscache dependencies/utility/src/main/scala -name '*.scala')
+  dependencies/XSAICache/src/main/scala/xscache dependencies/utility/src/main/scala
+ifeq ($(FUZZ_TOP),freechips.rocketchip.system.RocketCuteMain)
+ROCKET_MODULE = rocketCute
+SCALA_DIRS += xsai/cute/src/main/scala dependencies/CUTE/src/main/scala \
+  dependencies/CUTE/cute-fpe/fpe/src/main/scala/top
+endif
+SCALA_FILE = $(shell find $(SCALA_DIRS) -name '*.scala')
+
+# A different generator can use the same SimTop output path.
+ifneq ($(FUZZ_TOP),$(file <$(RTL_DIR)/.fuzz-top))
+.PHONY: $(TOP_V)
+endif
 
 $(TOP_V): build.sc Makefile $(SCALA_FILE) $(BOOTROM_IMG)
-	mill -i xsai.runMain $(FUZZ_TOP) $(CHISEL_ARGS)
+	mill -i $(ROCKET_MODULE).runMain $(FUZZ_TOP) $(CHISEL_ARGS)
 ifeq ($(CHISEL_TARGET),systemverilog)
 	@cp src/main/resources/vsrc/EICG_wrapper.v $(RTL_DIR)
 	@sed -i 's/UNOPTFLAT/LATCH/g' $(RTL_DIR)/EICG_wrapper.v
@@ -54,6 +66,7 @@ ifeq ($(CHISEL_TARGET),systemverilog)
 		sed -i -e "s/\$$error(/\$$fwrite(32\'h80000002, /g" "$$file";        \
 	done
 endif
+	@echo "$(FUZZ_TOP)" > $(RTL_DIR)/.fuzz-top
 
 sim-verilog: $(TOP_V)
 
@@ -71,6 +84,7 @@ bsp:
 
 init:
 	git submodule update --init
+	git -C dependencies/CUTE submodule update --init cute-fpe
 
 # Below is the original rocket-chip Makefile
 base_dir=$(abspath ./)

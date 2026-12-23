@@ -20,3 +20,6 @@
 [submodule "dependencies/utility"]
 	path = dependencies/utility
 	url = https://github.com/OpenXiangShan/Utility.git
+[submodule "dependencies/CUTE"]
+	path = dependencies/CUTE
+	url = https://github.com/OpenXiangShan/CUTE.git

@@ -7,6 +7,7 @@ import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import freechips.rocketchip.util._
+import freechips.rocketchip.tile.RocketExtPluginsKey
 import Instructions._
 import CustomInstructions._
 import ALU._
@@ -46,6 +47,7 @@ class IntCtrlSigs(implicit val p: Parameters) extends Bundle {
   val amo = Bool()
   val dp = Bool()
   val vec = Bool()
+  val ext = Bool()
 
   def default: List[BitPat] =
                 //           jal                                                           renf1               fence.i
@@ -64,6 +66,27 @@ class IntCtrlSigs(implicit val p: Parameters) extends Bundle {
                    sel_alu1, sel_imm, alu_dw, alu_fn, mem, mem_cmd,
                    rfs1, rfs2, rfs3, wfd, mul, div, wxd, csr, fence_i, fence, amo, dp)
     sigs zip decoder map {case(s,d) => s := d}
+    ext := false.B
+    val rows = p(RocketExtPluginsKey).flatMap(_.decodeTable(p))
+    if (rows.nonEmpty) {
+      // Keep plugin precedence for encodings that also match a RoCC opcode.
+      val patterns = rows.map(r => r.pat -> List(Y, if (r.src1Ren) Y else N,
+        if (r.src2Ren) Y else N, if (r.rfWen) Y else N))
+      val hit :: rs1 :: rs2 :: rd :: Nil = DecodeLogic(inst, List(N, N, N, N), patterns).map(_.asBool)
+      when (hit) {
+        this := 0.U.asTypeOf(this)
+        legal := true.B
+        ext := true.B
+        rxs1 := rs1
+        rxs2 := rs2
+        wxd := rd
+        // Forward rs1 through the ALU to writeback.
+        sel_alu1 := A1_RS1
+        sel_alu2 := A2_ZERO
+        alu_dw := DW_XPR
+        alu_fn := FN_ADD
+      }
+    }
     this
   }
 }
