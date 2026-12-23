@@ -331,3 +331,28 @@ object xsai extends SbtModule with HasChisel {
     super.sources() ++ (util ++ Seq(cache / "coupledL2", cache / "xscache")).map(PathRef(_))
   }
 }
+
+object rocketCute extends SbtModule with HasChisel {
+  def scalaVersion = T(v.scala)
+  def chiselIvy = Some(v.chisel._1)
+  def chiselPluginIvy = Some(v.chisel._2)
+  override def millSourcePath = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "xsai" / "cute"
+  override def moduleDeps = Seq(xsai)
+  override def scalacOptions = T(super.scalacOptions() ++ Agg("-language:reflectiveCalls", "-Ymacro-annotations"))
+  override def sources = T.sources {
+    val deps = millSourcePath / os.up / os.up / "dependencies"
+    val cute = deps / "CUTE" / "src" / "main" / "scala"
+    val fpeRoot = deps / "CUTE" / "cute-fpe" / "fpe" / "src" / "main" / "scala" / "top"
+    val fpeFiles = Seq(
+      "CuteFpeConfig.scala",
+      "CuteFpeParameters.scala",
+      "CmpTree.scala",
+      "FReducePE.scala",
+      "FReduceTypes.scala",
+      "FVecDecoder.scala",
+      "MACPipes.scala",
+      "PipeBundles.scala"
+    ).map(fpeRoot / _)
+    super.sources() ++ (fpeFiles :+ cute).map(PathRef(_))
+  }
+}
