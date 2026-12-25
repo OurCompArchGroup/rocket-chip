@@ -162,7 +162,7 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
     }
   }
 
-  private val s_idle :: s_wait_utlb :: s_wait_enq :: s_wait_acquire :: s_wait_fence :: Nil = Enum(5)
+  private val s_idle :: s_wait_utlb :: s_wait_enq :: s_wait_acquire :: s_wait_fence :: s_fault :: Nil = Enum(6)
   private val state   = RegInit(s_idle)
   private val reqReg  = Reg(new ExecReq(q))
   private val paReg   = Reg(UInt(q.paBits.W))
@@ -216,12 +216,7 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
   utlb.io.port.req.bits.vaddr := activeReq.rs1Data
 
   utlb.io.port.req.bits.store := AmuOp.isMatrixStore(activeOp)
-  def reportMemoryFault(): Unit = {
-    respBits.accessFault := utlb.io.port.resp.fault.af
-    respBits.pageFault := utlb.io.port.resp.fault.pf
-    respBits.guestPageFault := utlb.io.port.resp.fault.gpf
-    respBits.isStore := utlb.io.port.req.bits.store
-  }
+  private val faultReg = Reg(chiselTypeOf(utlb.io.port.resp.fault))
 
   switch(state) {
     is(s_idle) {
@@ -299,8 +294,9 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
             utlb.io.port.req.bits.vaddr := activeReq.rs1Data
             when(utlb.io.port.resp.hit) {
               when(utlb.io.port.resp.fault.asUInt.orR) {
-                reportMemoryFault()
-                respValid            := true.B
+                reqReg := io.exec.req.bits
+                faultReg := utlb.io.port.resp.fault
+                state := s_fault
               }.otherwise {
                 preCommit.io.enq.valid           := true.B
                 preCommit.io.enq.bits.ctrl       := buildCtrl(utlb.io.port.resp.paddr)
@@ -380,9 +376,8 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
       }.otherwise {
         when(utlb.io.port.resp.hit) {
           when(utlb.io.port.resp.fault.asUInt.orR) {
-            reportMemoryFault()
-            respValid            := true.B
-            state                := s_idle
+            faultReg := utlb.io.port.resp.fault
+            state := s_fault
           }.otherwise {
             preCommit.io.enq.valid           := true.B
             preCommit.io.enq.bits.ctrl       := buildCtrl(utlb.io.port.resp.paddr)
@@ -397,6 +392,17 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
           }
         }
       }
+    }
+
+    is(s_fault) {
+      when(!io.exec.abort) {
+        respValid := true.B
+        respBits.accessFault := faultReg.af
+        respBits.pageFault := faultReg.pf
+        respBits.guestPageFault := faultReg.gpf
+        respBits.isStore := AmuOp.isMatrixStore(reqReg.fuOpType)
+      }
+      state := s_idle
     }
 
     is(s_wait_enq) {
