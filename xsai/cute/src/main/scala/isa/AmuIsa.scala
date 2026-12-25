@@ -55,23 +55,25 @@ object AmuOp {
   val msbt          = 0x14
   val msct          = 0x15
 
-  // Whole-tile loads & stores
-  val mlaWhole      = 0x16
-  val mlbWhole      = 0x17
-  val mlcWhole      = 0x18
-  val mscWhole      = 0x19
-  val msaWhole      = 0x1a
-  val msbWhole      = 0x1b
+  // Scale transfer loads & stores (replace legacy whole-tile ops)
+  val mlascale      = 0x16
+  val mlbscale      = 0x17
+  val mlascalet     = 0x18
+  val mlbscalet     = 0x19
+  val msascale      = 0x1a
+  val msbscale      = 0x1b
+  val msascalet     = 0x1c
+  val msbscalet     = 0x1d
 
   // Compute
-  val mmacc         = 0x1c
-  val mzero         = 0x1d
+  val mmacc         = 0x1e
+  val mzero         = 0x1f
 
   // Sync & Fence
-  val msyncregreset = 0x1e
-  val mrelease      = 0x1f
-  val macquire      = 0x20
-  val mfence        = 0x21
+  val msyncregreset = 0x20
+  val mrelease      = 0x21
+  val macquire      = 0x22
+  val mfence        = 0x23
 
   def isConfigWrite(op: UInt): Bool =
     op === msetcfg.U || isSetTile(op)
@@ -85,24 +87,32 @@ object AmuOp {
   def isSetTile(op: UInt): Bool = isSetTileReg(op) || isSetTileImm(op)
 
   def isMatrixLoad(op: UInt): Bool =
-    (op >= mla.U && op <= mlct.U) || (op >= mlaWhole.U && op <= mlcWhole.U)
+    (op >= mla.U && op <= mlct.U) || (op >= mlascale.U && op <= mlbscalet.U)
 
   def isMatrixStore(op: UInt): Bool =
-    (op >= msa.U && op <= msct.U) || (op >= mscWhole.U && op <= msbWhole.U)
+    (op >= msa.U && op <= msct.U) || (op >= msascale.U && op <= msbscalet.U)
 
   def isMatrixMem(op: UInt): Bool = isMatrixLoad(op) || isMatrixStore(op)
 
-  def isWholeMatrixMem(op: UInt): Bool =
-    op >= mlaWhole.U && op <= msbWhole.U
+  def isScaleMem(op: UInt): Bool =
+    op >= mlascale.U && op <= msbscalet.U
+
+  def isMatrixTranspose(op: UInt): Bool =
+    op === mlat.U || op === mlbt.U || op === mlct.U ||
+      op === msat.U || op === msbt.U || op === msct.U ||
+      op === mlascalet.U || op === mlbscalet.U ||
+      op === msascalet.U || op === msbscalet.U
 
   def isMatrixA(op: UInt): Bool =
-    op === mla.U || op === mlat.U || op === msa.U || op === msat.U || op === mlaWhole.U || op === msaWhole.U
+    op === mla.U || op === mlat.U || op === msa.U || op === msat.U ||
+      op === mlascale.U || op === mlascalet.U || op === msascale.U || op === msascalet.U
 
   def isMatrixB(op: UInt): Bool =
-    op === mlb.U || op === mlbt.U || op === msb.U || op === msbt.U || op === mlbWhole.U || op === msbWhole.U
+    op === mlb.U || op === mlbt.U || op === msb.U || op === msbt.U ||
+      op === mlbscale.U || op === mlbscalet.U || op === msbscale.U || op === msbscalet.U
 
   def isMatrixC(op: UInt): Bool =
-    op === mlc.U || op === mlct.U || op === msc.U || op === msct.U || op === mlcWhole.U || op === mscWhole.U
+    op === mlc.U || op === mlct.U || op === msc.U || op === msct.U
 
   def isComputeOrSyncModify(op: UInt): Bool =
     op === mmacc.U || op === mzero.U || op === mrelease.U || op === msyncregreset.U
@@ -191,13 +201,15 @@ trait AmuEncodings {
   val MSBT          = BitPat("b0101001_?????_?????_001_000??_0101011")
   val MSCT          = BitPat("b0110001_?????_?????_001_001??_0101011")
 
-  // Whole-Tile Loads & Stores (funct3 = 001, inst[31] = 1, rs2 = 00000)
-  val MLA_WHOLE     = BitPat("b1000000_00000_?????_001_000??_0101011")
-  val MLB_WHOLE     = BitPat("b1001000_00000_?????_001_000??_0101011")
-  val MLC_WHOLE     = BitPat("b1010000_00000_?????_001_001??_0101011")
-  val MSC_WHOLE     = BitPat("b1010001_00000_?????_001_001??_0101011")
-  val MSA_WHOLE     = BitPat("b1000001_00000_?????_001_000??_0101011")
-  val MSB_WHOLE     = BitPat("b1001001_00000_?????_001_000??_0101011")
+  // Scale Transfer Loads & Stores (funct3 = 001, inst[31] = 1, tr0..tr3 = 000??)
+  val MLASCALE      = BitPat("b1000000_?????_?????_001_000??_0101011")
+  val MLBSCALE      = BitPat("b1001000_?????_?????_001_000??_0101011")
+  val MLASCALET     = BitPat("b1100000_?????_?????_001_000??_0101011")
+  val MLBSCALET     = BitPat("b1101000_?????_?????_001_000??_0101011")
+  val MSASCALE      = BitPat("b1000001_?????_?????_001_000??_0101011")
+  val MSBSCALE      = BitPat("b1001001_?????_?????_001_000??_0101011")
+  val MSASCALET     = BitPat("b1100001_?????_?????_001_000??_0101011")
+  val MSBSCALET     = BitPat("b1101001_?????_?????_001_000??_0101011")
 
   // Compute (funct3 = 010 / 011; mmacc: ms1,ms2 in tr0..tr3, md in acc0..acc3)
   val MMACC         = BitPat("b0000000_000??_000??_010_001??_0101011")
@@ -229,13 +241,15 @@ trait AmuEncodings {
     AmuDecodeRow(MSAT,          AmuOp.msat,          src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
     AmuDecodeRow(MSBT,          AmuOp.msbt,          src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
     AmuDecodeRow(MSCT,          AmuOp.msct,          src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
-    // Whole-tile Loads & Stores
-    AmuDecodeRow(MLA_WHOLE,     AmuOp.mlaWhole,      src1 = true,  src2 = false, rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
-    AmuDecodeRow(MLB_WHOLE,     AmuOp.mlbWhole,      src1 = true,  src2 = false, rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
-    AmuDecodeRow(MLC_WHOLE,     AmuOp.mlcWhole,      src1 = true,  src2 = false, rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
-    AmuDecodeRow(MSC_WHOLE,     AmuOp.mscWhole,      src1 = true,  src2 = false, rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
-    AmuDecodeRow(MSA_WHOLE,     AmuOp.msaWhole,      src1 = true,  src2 = false, rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
-    AmuDecodeRow(MSB_WHOLE,     AmuOp.msbWhole,      src1 = true,  src2 = false, rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
+    // Scale Transfer Loads & Stores
+    AmuDecodeRow(MLASCALE,      AmuOp.mlascale,      src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
+    AmuDecodeRow(MLBSCALE,      AmuOp.mlbscale,      src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
+    AmuDecodeRow(MLASCALET,     AmuOp.mlascalet,     src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
+    AmuDecodeRow(MLBSCALET,     AmuOp.mlbscalet,     src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
+    AmuDecodeRow(MSASCALE,      AmuOp.msascale,      src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
+    AmuDecodeRow(MSBSCALE,      AmuOp.msbscale,      src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
+    AmuDecodeRow(MSASCALET,     AmuOp.msascalet,     src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
+    AmuDecodeRow(MSBSCALET,     AmuOp.msbscalet,     src1 = true,  src2 = true,  rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
     // Compute
     AmuDecodeRow(MMACC,         AmuOp.mmacc,         src1 = false, src2 = false, rfWen = false, noSpec = false, blockBack = false, flushPipe = false),
     AmuDecodeRow(MZERO,         AmuOp.mzero,         src1 = false, src2 = false, rfWen = false, noSpec = false, blockBack = false, flushPipe = false),

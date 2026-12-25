@@ -50,6 +50,7 @@ class RocketCuteAdapterImp(outer: RocketCuteAdapter)
   private val tlBusy = !outer.nativeBridge.module.io.idle
 
   // MTYPECODE_TAB0 maps each AMU type code to both CUTE encodings.
+  // Block-scaled sources (5, 6, 13, 14, 15) use AmuScaleType encodings.
   private val formats = Seq(
     // code   load/store width   MMA type
      0.U -> (MSew.e4,  "b111".U),
@@ -57,14 +58,17 @@ class RocketCuteAdapterImp(outer: RocketCuteAdapter)
      2.U -> (MSew.e8,  "b100".U),
      3.U -> (MSew.e8,  "b000".U),
      4.U -> (MSew.e32, "b010".U),
-     5.U -> (MSew.e4,  "b011".U),
-     6.U -> (MSew.e4,  "b111".U),
+     5.U -> (MSew.e4,  "b000".U), // NVFP4     -> AmuScaleType.Nvfp4
+     6.U -> (MSew.e4,  "b001".U), // MXFP4     -> AmuScaleType.Mxfp4
      7.U -> (MSew.e8,  "b000".U),
      8.U -> (MSew.e8,  "b100".U),
      9.U -> (MSew.e16, "b001".U),
     10.U -> (MSew.e16, "b101".U),
     11.U -> (MSew.e32, "b110".U),
     12.U -> (MSew.e32, "b010".U),
+    13.U -> (MSew.e4,  "b010".U), // MXINT4    -> AmuScaleType.Mxint4
+    14.U -> (MSew.e8,  "b011".U), // MXFP8E5M2 -> AmuScaleType.Mxfp8E5M2
+    15.U -> (MSew.e8,  "b100".U), // MXFP8E4M3 -> AmuScaleType.Mxfp8E4M3
   )
   private def elementWidth(tc: UInt): UInt =
     MuxLookup(tc, MSew.e8)(formats.map { case (code, (width, _)) => code -> width })
@@ -86,6 +90,8 @@ class RocketCuteAdapterImp(outer: RocketCuteAdapter)
   private val tcS2   = cmd.mcfgS2(3, 0)
   private val tcD    = cmd.mcfg(3, 0)
   private val isFp   = tcD >= 5.U
+  private val isBlockScaled = tcS1 === 5.U || tcS1 === 6.U || tcS1 === 13.U || tcS1 === 14.U || tcS1 === 15.U
+  mmaPkg.blockScaled := isBlockScaled
   mmaPkg.rm     := Mux(isFp, cmd.mcsr(10, 8), Cat(0.U(1.W), cmd.mcsr(1, 0)))
   mmaPkg.md     := cmd.md(3, 0)
   mmaPkg.sat    := cmd.mcsr(11)
@@ -99,19 +105,27 @@ class RocketCuteAdapterImp(outer: RocketCuteAdapter)
   mmaPkg.typed  := mmaType(tcD)
   mmaPkg.isfp   := isFp
 
-  private val lsuPkg  = WireInit(0.U.asTypeOf(new AmuLsuIO))
-  private val isStore = AmuOp.isMatrixStore(op)
-  private val isWhole = AmuOp.isWholeMatrixMem(op)
-  private val isTrans = op === AmuOp.mlat.U || op === AmuOp.mlbt.U || op === AmuOp.mlct.U ||
-    op === AmuOp.msat.U || op === AmuOp.msbt.U || op === AmuOp.msct.U
-  private val isA     = AmuOp.isMatrixA(op)
-  private val isB     = AmuOp.isMatrixB(op)
-  private val isAcc   = AmuOp.isMatrixC(op)
+  private val lsuPkg       = WireInit(0.U.asTypeOf(new AmuLsuIO))
+  private val isStore      = AmuOp.isMatrixStore(op)
+  private val isScale      = AmuOp.isScaleMem(op)
+  private val isTrans      = AmuOp.isMatrixTranspose(op)
+  private val isWholeScale = isScale && !isTrans && (cmd.ms2 === 0.U)
+  private val isA          = AmuOp.isMatrixA(op)
+  private val isB          = AmuOp.isMatrixB(op)
+  private val isAcc        = AmuOp.isMatrixC(op)
 
   // A is M x K, B is K x N and the accumulator is M x N.
-  private val rowsM = Mux(isWhole, Tensor_MN.U, cmd.mtileM(8, 0))
-  private val colsN = Mux(isWhole, Tensor_MN.U, cmd.mtileN(8, 0))
-  private val depthK = Mux(isWhole, Tensor_K.U, cmd.mtileK(8, 0))
+  // Scale transfers carry (register rows, K scale groups) for both A and B.
+  private val rowsM         = cmd.mtileM(8, 0)
+  private val colsN         = cmd.mtileN(8, 0)
+  private val depthK        = cmd.mtileK(8, 0)
+  private val scaleRowBytes = cuteMatrixExtension.scaleRowBytes(Tensor_K)
+  private val scaleRows     = Mux(isWholeScale, Tensor_MN.U, Mux(isB, colsN, rowsM))
+  private val scaleGroups   = Mux(
+    isWholeScale,
+    scaleRowBytes.U,
+    Mux(tcD === 5.U, (depthK +& 15.U) >> 4, (depthK +& 31.U) >> 5),
+  )
 
   lsuPkg.ms        := cmd.md(3, 0)
   lsuPkg.ls        := isStore
@@ -120,10 +134,10 @@ class RocketCuteAdapterImp(outer: RocketCuteAdapter)
   lsuPkg.isA       := isA
   lsuPkg.isB       := isB
   lsuPkg.baseAddr  := cmd.basePA
-  lsuPkg.stride    := Mux(isWhole, Mux(isAcc, (Tensor_MN * ResultWidthByte).U, Tensor_K.U), cmd.stride(47, 0))
-  lsuPkg.row       := Mux(isB, depthK, rowsM)
-  lsuPkg.column    := Mux(isA, depthK, colsN)
-  lsuPkg.widths    := Mux(isWhole, Mux(isAcc, MSew.e32, MSew.e8), elementWidth(tcD))
+  lsuPkg.stride    := Mux(isWholeScale, scaleRowBytes.U, cmd.stride(47, 0))
+  lsuPkg.row       := Mux(isScale, scaleRows, Mux(isB, depthK, rowsM))
+  lsuPkg.column    := Mux(isScale, scaleGroups, Mux(isA, depthK, colsN))
+  lsuPkg.widths    := Mux(isScale, MSew.scale, elementWidth(tcD))
 
   private val relPkg = WireInit(0.U.asTypeOf(new AmuReleaseIO))
   relPkg.msyncRd := cmd.syncIdx(CuteMsyncRegIdxWidth - 1, 0)
@@ -181,18 +195,19 @@ class RocketCuteAdapterImp(outer: RocketCuteAdapter)
     diffAmuCtrl.coreid := io.hartId
     diffAmuCtrl.index  := 0.U
     when(isMma) {
-      diffAmuCtrl.rm     := mmaPkg.rm
-      diffAmuCtrl.md     := mmaPkg.md
-      diffAmuCtrl.sat    := mmaPkg.sat
-      diffAmuCtrl.ms1    := mmaPkg.ms1
-      diffAmuCtrl.ms2    := mmaPkg.ms2
-      diffAmuCtrl.mtilem := mmaPkg.mtilem
-      diffAmuCtrl.mtilen := mmaPkg.mtilen
-      diffAmuCtrl.mtilek := mmaPkg.mtilek
-      diffAmuCtrl.types1 := mmaPkg.types1
-      diffAmuCtrl.types2 := mmaPkg.types2
-      diffAmuCtrl.typed  := mmaPkg.typed
-      diffAmuCtrl.isfp   := mmaPkg.isfp
+      diffAmuCtrl.rm           := mmaPkg.rm
+      diffAmuCtrl.md           := mmaPkg.md
+      diffAmuCtrl.sat          := mmaPkg.sat
+      diffAmuCtrl.ms1          := mmaPkg.ms1
+      diffAmuCtrl.ms2          := mmaPkg.ms2
+      diffAmuCtrl.mtilem       := mmaPkg.mtilem
+      diffAmuCtrl.mtilen       := mmaPkg.mtilen
+      diffAmuCtrl.mtilek       := mmaPkg.mtilek
+      diffAmuCtrl.types1       := mmaPkg.types1
+      diffAmuCtrl.types2       := mmaPkg.types2
+      diffAmuCtrl.typed        := mmaPkg.typed
+      diffAmuCtrl.isfp         := mmaPkg.isfp
+      diffAmuCtrl.block_scaled := mmaPkg.blockScaled
     }
     when(isMem) {
       diffAmuCtrl.ms        := lsuPkg.ms

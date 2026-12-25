@@ -66,7 +66,10 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
   private val arlenb = xsaiParams.alenb / rowNum
 
   private def isSupportedMcfg(raw: UInt): Bool =
-    (raw(7, 4) === 0.U) && (raw(3, 0) <= 12.U)
+    raw(7, 4) === 0.U
+
+  private def isBlockScaledType(tc: UInt): Bool =
+    tc === 5.U || tc === 6.U || tc === 13.U || tc === 14.U || tc === 15.U
 
   private def trlenElems(tc: UInt): UInt = MuxLookup(tc, 0.U(16.W))(Seq(
     0.U  -> (xsaiParams.trlenb * 2).U,
@@ -82,6 +85,9 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
     10.U -> (xsaiParams.trlenb / 2).U,
     11.U -> (xsaiParams.trlenb / 4).U,
     12.U -> (xsaiParams.trlenb / 4).U,
+    13.U -> (xsaiParams.trlenb * 2).U,
+    14.U -> xsaiParams.trlenb.U,
+    15.U -> xsaiParams.trlenb.U,
   ))
 
   private def arlenElems(tc: UInt): UInt = MuxLookup(tc, 0.U(16.W))(Seq(
@@ -98,21 +104,30 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
     10.U -> (arlenb / 2).U,
     11.U -> (arlenb / 4).U,
     12.U -> (arlenb / 4).U,
+    13.U -> (arlenb * 2).U,
+    14.U -> arlenb.U,
+    15.U -> arlenb.U,
   ))
 
   private def isSupportedMmaTriple(tcS1: UInt, tcS2: UInt, tcD: UInt): Bool = {
+    val isScaledS1 = isBlockScaledType(tcS1)
+    val isScaledS2 = isBlockScaledType(tcS2)
+    val isScaled   = isScaledS1 || isScaledS2
+    val validScaled = isScaledS1 && isScaledS2 && tcS1 === tcS2 && tcD === 12.U && (mcsrReg(10, 8) <= 4.U)
     val isInt8S1 = tcS1 === 2.U || tcS1 === 3.U
     val isInt8S2 = tcS2 === 2.U || tcS2 === 3.U
     val isInt4S1 = tcS1 === 0.U || tcS1 === 1.U
     val isInt4S2 = tcS2 === 0.U || tcS2 === 1.U
     val sameFp8  = (tcS1 === 7.U && tcS2 === 7.U) || (tcS1 === 8.U && tcS2 === 8.U)
-    (isInt8S1 && isInt8S2 && tcD === 4.U) ||
+    val validUnscaled =
+      (isInt8S1 && isInt8S2 && tcD === 4.U) ||
       (isInt4S1 && isInt4S2 && tcD === 4.U) ||
       (sameFp8 && (tcD === 9.U || tcD === 10.U || tcD === 12.U)) ||
       (tcS1 === 9.U && tcS2 === 9.U && (tcD === 9.U || tcD === 12.U)) ||
       (tcS1 === 10.U && tcS2 === 10.U && tcD === 12.U) ||
       (tcS1 === 11.U && tcS2 === 11.U && tcD === 12.U) ||
       (tcS1 === 12.U && tcS2 === 12.U && tcD === 12.U)
+    Mux(isScaled, validScaled, validUnscaled)
   }
 
   private val preCommit = Module(new PreCommitQueue(q))
@@ -269,13 +284,14 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
           }
           respValid := true.B
         }.elsewhen(AmuOp.isMatrixMem(activeOp)) {
-          // Matrix load / store: validate register class and (for non-whole) mcfg & tile shape before uTLB
-          val isWhole = AmuOp.isWholeMatrixMem(activeOp)
-          val isMatC  = AmuOp.isMatrixC(activeOp)
-          val isMatA  = AmuOp.isMatrixA(activeOp)
-          val illegalReg = Mux(isMatC, !fields.md(2), fields.md(2)) || fields.md(4, 3).orR
-          val memCfg     = mcfgTable(fields.mcfgWriteIdx)
-          val memTc      = memCfg(3, 0)
+          // Matrix / scale load & store: validate register class, mcfg & tile shape before uTLB
+          val isScale      = AmuOp.isScaleMem(activeOp)
+          val isWholeScale = isScale && !AmuOp.isMatrixTranspose(activeOp) && (fields.ms2 === 0.U)
+          val isMatC       = AmuOp.isMatrixC(activeOp)
+          val isMatA       = AmuOp.isMatrixA(activeOp)
+          val illegalReg   = Mux(isMatC, !fields.md(2), fields.md(2)) || fields.md(4, 3).orR
+          val memCfg       = mcfgTable(fields.mcfgWriteIdx)
+          val memTc        = memCfg(3, 0)
           val illegalShape = Mux(
             isMatA,
             mtileMReg > rowNum.U || mtileKReg > trlenElems(memTc),
@@ -285,10 +301,14 @@ class DecoupledUnit(val xsaiParams: DuParams) extends Module {
               mtileNReg > rowNum.U || mtileKReg > trlenElems(memTc),
             ),
           )
-          val illegalMem = illegalReg || (!isWhole && (!isSupportedMcfg(memCfg) || illegalShape))
+          val illegalScaleType = isScale && !isBlockScaledType(memTc)
+          val illegalMem = illegalReg || (!isWholeScale && (!isSupportedMcfg(memCfg) || illegalScaleType || illegalShape))
+          val emptyScale = isScale && !isWholeScale && (Mux(isMatA, mtileMReg === 0.U, mtileNReg === 0.U) || mtileKReg === 0.U)
           when(illegalMem) {
             respBits.illegalInstr := true.B
             respValid             := true.B
+          }.elsewhen(emptyScale) {
+            respValid := true.B
           }.otherwise {
             utlb.io.port.req.valid      := true.B
             utlb.io.port.req.bits.vaddr := activeReq.rs1Data

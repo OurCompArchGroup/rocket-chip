@@ -1,4 +1,4 @@
-FUZZ_TOP = freechips.rocketchip.system.RocketL2Main
+FUZZ_TOP ?= freechips.rocketchip.system.RocketL2Main
 BUILD_DIR = $(abspath ./build)
 
 RTL_DIR    = $(BUILD_DIR)/rtl
@@ -84,7 +84,6 @@ bsp:
 
 init:
 	git submodule update --init
-	git -C dependencies/CUTE submodule update --init cute-fpe
 
 # Below is the original rocket-chip Makefile
 base_dir=$(abspath ./)
