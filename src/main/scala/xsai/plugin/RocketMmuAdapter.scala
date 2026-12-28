@@ -1,4 +1,4 @@
-package freechips.rocketchip.system
+package xsai.plugin
 
 import chisel3._
 import chisel3.util._
@@ -7,14 +7,14 @@ import freechips.rocketchip.rocket.constants.MemoryOpConstants
 import freechips.rocketchip.rocket.{SFenceReq, TLB, TLBConfig, TLBPTWIO}
 import freechips.rocketchip.tilelink.TLEdgeOut
 
-import xsai.du.MatrixTranslationIO
+import xsai.du.TranslationIO
 
 /** Translate the base of a matrix access using Rocket's PTW and permission checks. */
 class RocketMmuAdapter(entries: Int)(implicit edge: TLEdgeOut, p: Parameters)
     extends Module with MemoryOpConstants {
   require(entries >= 4 && isPow2(entries))
   val io = IO(new Bundle {
-    val port = Flipped(new MatrixTranslationIO(48))
+    val port = Flipped(new TranslationIO(48))
     val sfence = Flipped(Valid(new SFenceReq))
     val ptw = new TLBPTWIO
     val abort = Input(Bool())

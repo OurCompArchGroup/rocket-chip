@@ -6,6 +6,7 @@ import coursier.maven.MavenRepository
 import $file.dependencies.hardfloat.common
 import $file.dependencies.cde.common
 import $file.dependencies.diplomacy.common
+import $file.dependencies.XSAISubSys.common
 import $file.common
 
 object v {
@@ -106,7 +107,21 @@ trait Difftest
 
 object difftest extends Difftest
 
-object rocketchip extends RocketChip
+// Keep optional integration sources out of the base Rocket artifact.
+def scalaRoot = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "src" / "main" / "scala"
+def l2Sources = Seq(scalaRoot / "chi", scalaRoot / "xscache", scalaRoot / "system" / "RocketL2.scala")
+def xsaiTop = scalaRoot / "system" / "XsaiTopConfigs.scala"
+
+object rocketchip extends RocketChip {
+  override def sources = T.sources {
+    val optional = l2Sources ++ Seq(scalaRoot / "xsai", xsaiTop)
+    val base = os.list(scalaRoot).flatMap {
+      case dir if dir.last == "system" => os.list(dir)
+      case path => Seq(path)
+    }
+    base.filterNot(optional.contains).map(PathRef(_)) ++ super.sources().filterNot(_.path == scalaRoot)
+  }
+}
 
 trait RocketChip
   extends $file.common.RocketChipModule
@@ -315,44 +330,66 @@ object emulator extends Cross[Emulator](
 )
 
 // Build CoupledL2 and Utility against Rocket's Scala and Chisel.
-object xsai extends SbtModule with HasChisel {
+object rocketL2 extends SbtModule with HasChisel {
   def scalaVersion = T(v.scala)
   def chiselIvy = Some(v.chisel._1)
   def chiselPluginIvy = Some(v.chisel._2)
-  override def millSourcePath = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "xsai"
   override def moduleDeps = Seq(rocketchip)
   override def scalacOptions = T(super.scalacOptions() ++ Agg("-language:reflectiveCalls", "-Ymacro-annotations"))
   override def sources = T.sources {
-    val deps = millSourcePath / os.up / "dependencies"
+    val deps = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "dependencies"
     val cache = deps / "XSAICache" / "src" / "main" / "scala"
     // ValidIOBroadcast uses a legacy Diplomacy API and is unused here.
     val util = os.walk(deps / "utility" / "src" / "main" / "scala")
       .filter(f => f.ext == "scala" && f.last != "DiplomacyWidget.scala")
-    super.sources() ++ (util ++ Seq(cache / "coupledL2", cache / "xscache")).map(PathRef(_))
+    (l2Sources ++ util ++ Seq(cache / "coupledL2", cache / "xscache")).map(PathRef(_))
   }
 }
 
-object rocketCute extends SbtModule with HasChisel {
+object xsaiDuCore extends $file.dependencies.XSAISubSys.common.XsaiDuCoreModule with HasChisel {
   def scalaVersion = T(v.scala)
   def chiselIvy = Some(v.chisel._1)
   def chiselPluginIvy = Some(v.chisel._2)
-  override def millSourcePath = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "xsai" / "cute"
-  override def moduleDeps = Seq(xsai)
+  override def millSourcePath = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "dependencies" / "XSAISubSys"
+}
+
+object xsaiAmu extends $file.dependencies.XSAISubSys.common.XsaiAmuModule with HasChisel {
+  def scalaVersion = T(v.scala)
+  def chiselIvy = Some(v.chisel._1)
+  def chiselPluginIvy = Some(v.chisel._2)
+  override def millSourcePath = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "dependencies" / "XSAISubSys"
+  def duCoreModule = xsaiDuCore
+  def difftestModule = difftest
+}
+
+object xsaiCute extends $file.dependencies.XSAISubSys.common.XsaiCuteModule with HasChisel {
+  def scalaVersion = T(v.scala)
+  def chiselIvy = Some(v.chisel._1)
+  def chiselPluginIvy = Some(v.chisel._2)
+  override def millSourcePath = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "dependencies" / "XSAISubSys"
+  def amuModule = xsaiAmu
+  def rocketModule = rocketchip
+  def utilityModule = rocketL2
+  def coupledL2Module = rocketL2
+  def difftestModule = difftest
+}
+
+object rocketDu extends SbtModule with HasChisel {
+  def scalaVersion = T(v.scala)
+  def chiselIvy = Some(v.chisel._1)
+  def chiselPluginIvy = Some(v.chisel._2)
+  override def sources = T.sources { Seq(PathRef(scalaRoot / "xsai" / "plugin")) }
+  override def moduleDeps = Seq(rocketchip, xsaiDuCore)
   override def scalacOptions = T(super.scalacOptions() ++ Agg("-language:reflectiveCalls", "-Ymacro-annotations"))
+}
+
+object rocketXsai extends SbtModule with HasChisel {
+  def scalaVersion = T(v.scala)
+  def chiselIvy = Some(v.chisel._1)
+  def chiselPluginIvy = Some(v.chisel._2)
   override def sources = T.sources {
-    val deps = millSourcePath / os.up / os.up / "dependencies"
-    val cute = deps / "CUTE" / "src" / "main" / "scala"
-    val fpeRoot = deps / "CUTE" / "cute-fpe" / "fpe" / "src" / "main" / "scala" / "top"
-    val fpeFiles = Seq(
-      "CuteFpeConfig.scala",
-      "CuteFpeParameters.scala",
-      "CmpTree.scala",
-      "FReducePE.scala",
-      "FReduceTypes.scala",
-      "FVecDecoder.scala",
-      "MACPipes.scala",
-      "PipeBundles.scala"
-    ).map(fpeRoot / _)
-    super.sources() ++ (fpeFiles :+ cute).map(PathRef(_))
+    Seq(scalaRoot / "xsai" / "config", scalaRoot / "xsai" / "cute", xsaiTop).map(PathRef(_))
   }
+  override def moduleDeps = Seq(rocketL2, rocketDu, xsaiAmu, xsaiCute)
+  override def scalacOptions = T(super.scalacOptions() ++ Agg("-language:reflectiveCalls", "-Ymacro-annotations"))
 }

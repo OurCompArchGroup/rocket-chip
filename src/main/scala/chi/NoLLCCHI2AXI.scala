@@ -13,7 +13,7 @@
   * *************************************************************************************
   */
 
-package top
+package freechips.rocketchip.chi
 
 import chisel3._
 import chisel3.util._
@@ -32,7 +32,7 @@ import xscache.chi.CHICohStates._
 class NoLLCCHI2AXI(entries: Int = 64)(implicit p: Parameters) extends LazyModule {
   require(entries >= 2 && isPow2(entries), "NoLLCCHI2AXI entries must be a power of two and at least 2")
 
-  private[top] val slotAXI4Node = AXI4MasterNode(Seq(AXI4MasterPortParameters(
+  private[chi] val slotAXI4Node = AXI4MasterNode(Seq(AXI4MasterPortParameters(
     masters = Seq(AXI4MasterParameters(
       name = "nollc-chi2axi",
       id = IdRange(0, entries),

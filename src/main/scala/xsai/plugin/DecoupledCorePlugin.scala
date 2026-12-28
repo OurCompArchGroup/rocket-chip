@@ -1,47 +1,57 @@
 package xsai.plugin
 
 import chisel3._
-import xsai.isa.AmuCSRs
-import xsai.du.{DecoupledUnit, DuParams, QueueParams}
 import org.chipsalliance.cde.config.Parameters
 import org.chipsalliance.diplomacy.ValName
 import org.chipsalliance.diplomacy.bundlebridge.BundleBridgeSource
-import freechips.rocketchip.system.{AmuInstructions, CuteLinkIO, RocketMmuAdapter, RocketXsaiParams}
 import freechips.rocketchip.tile.{RocketExtCoreIO, RocketExtDecodeRow, RocketExtPlugin, RocketTile, RocketTileModuleImp}
+import xsai.du.{DecoupledUnit, DuExtensionIO, DuParams}
+
+/** Accelerator-agnostic specification passed from the system top level to DecoupledCorePlugin. */
+case class DecoupledCoreSpec[T <: Data](
+  pluginName:      String,
+  cmdGen:          () => T,
+  decodeRows:      Seq[RocketExtDecodeRow],
+  decodeOp:        UInt => UInt,
+  isExtCsr:        UInt => Bool,
+  duParams:        DuParams,
+  uTlbEntries:     Int     = 16,
+  enableMstatusMS: Boolean = true,
+)
 
 /**
- * Rocket XSAI/CUTE Core Extension Plugin, mirroring XiangShan-if's XsaiCorePlugin.
- * Connects DecoupledUnit to RocketCore via RocketExtCoreIO, and exposes
- * the narrow CuteLinkIO across the RocketTile -> RocketL2 boundary via BundleBridge.
+ * Accelerator-agnostic Rocket Core Extension Plugin.
+ *
+ * Instantiates only the generic `DecoupledUnit` and `RocketMmuAdapter` inside `RocketTile`,
+ * and exposes `DuExtensionIO[T]` across the tile boundary via `BundleBridgeSource` so the
+ * specific accelerator subsystem is connected at the top level.
  */
-class XsaiCorePlugin(val params: RocketXsaiParams = RocketXsaiParams()) extends RocketExtPlugin {
-  override def name: String = "Rocket-XSAI-CUTE"
+class DecoupledCorePlugin[T <: Data](val spec: DecoupledCoreSpec[T]) extends RocketExtPlugin {
+  override def name: String = spec.pluginName
   override def enableExtExec: Boolean = true
   override def enableExtCsr: Boolean = true
-  override def enableMstatusMS: Boolean = true
+  override def enableMstatusMS: Boolean = spec.enableMstatusMS
 
-  private var linkSrc: Option[BundleBridgeSource[CuteLinkIO]] = None
+  private var accelSrc: Option[BundleBridgeSource[DuExtensionIO[T]]] = None
 
-  def linkSource: BundleBridgeSource[CuteLinkIO] = linkSrc.getOrElse(
-    throw new IllegalStateException("Rocket tile must create the CUTE link before L2 attachment"))
+  def accelSource: BundleBridgeSource[DuExtensionIO[T]] = accelSrc.getOrElse(
+    throw new IllegalStateException("Rocket tile must create the DecoupledUnit port before top-level attachment")
+  )
 
   override def decodeTable(implicit p: Parameters): Seq[RocketExtDecodeRow] =
-    AmuInstructions.buildDecodeTable
+    spec.decodeRows
 
   override def onTileLazyElaborated(tile: RocketTile)(implicit p: Parameters): Unit = {
-    implicit val valName: ValName = ValName("xsai_cute_link_src")
-    require(linkSrc.isEmpty, "CUTE supports a single Rocket tile")
+    implicit val valName: ValName = ValName("xsai_du_accel_src")
+    require(accelSrc.isEmpty, "DecoupledCorePlugin supports a single Rocket tile")
     tile.nPTWPorts += 1
-    linkSrc = Some(BundleBridgeSource(() => new CuteLinkIO))
+    accelSrc = Some(BundleBridgeSource(() => new DuExtensionIO(spec.cmdGen(), spec.duParams.protocol)))
   }
 
   override def onTileImpElaborated(tile: RocketTileModuleImp, extIO: RocketExtCoreIO)(implicit p: Parameters): Unit = {
-    val queue = QueueParams(params.preCommitDepth, 1, 2, 48, params.enableDifftest, retireOnIssue = true)
-    val config = DuParams(queue, params.numSyncRegs, params.tlenb, params.trlenb, params.alenb,
-      csrWriteDirty = true)
-    val du = Module(new DecoupledUnit(config)).suggestName("xsai_decoupled_unit")
+    val du = Module(new DecoupledUnit(spec.cmdGen(), spec.duParams)).suggestName("xsai_decoupled_unit")
     val csr = extIO.csr
-    csr.decHit := AmuCSRs.isMatrixCsr(csr.decAddr)
+    csr.decHit := spec.isExtCsr(csr.decAddr)
     du.io.extCsr.addr := csr.addr
     du.io.extCsr.wen := csr.wen
     du.io.extCsr.wdata := csr.wdata
@@ -72,7 +82,7 @@ class XsaiCorePlugin(val params: RocketXsaiParams = RocketXsaiParams()) extends 
     exec.req.valid := wb.req.valid && !outstanding
     exec.req.bits.tag := 0.U
     exec.req.bits.seqId := 0.U
-    exec.req.bits.fuOpType := AmuInstructions.decodeOp(wb.req.bits.inst)
+    exec.req.bits.fuOpType := spec.decodeOp(wb.req.bits.inst)
     exec.req.bits.raw25 := wb.req.bits.inst(31, 7)
     exec.req.bits.rs1Data := wb.req.bits.rs1
     exec.req.bits.rs2Data := wb.req.bits.rs2
@@ -95,14 +105,12 @@ class XsaiCorePlugin(val params: RocketXsaiParams = RocketXsaiParams()) extends 
       completed := false.B
     }
 
-    val mmu = Module(new RocketMmuAdapter(params.uTlbEntries)(tile.outer.dcache.node.edges.out.head, p))
+    val mmu = Module(new RocketMmuAdapter(spec.uTlbEntries)(tile.outer.dcache.node.edges.out.head, p))
     mmu.io.port <> du.io.translation
     mmu.io.abort := extIO.abort
     mmu.io.sfence := tile.core.io.imem.sfence
     tile.ptwPorts += mmu.io.ptw
 
-    val link = linkSource.out.head._1
-    link.cmd <> du.io.cuteCmd
-    du.io.cuteFeedback <> link.feedback
+    accelSource.out.head._1 <> du.io.accel
   }
 }

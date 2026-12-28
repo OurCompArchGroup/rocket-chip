@@ -4,6 +4,32 @@ Rocket Chip Generator :rocket: ![Build Status](https://github.com/chipsalliance/
 This repository contains the Rocket chip generator necessary to instantiate
 the RISC-V Rocket Core. For more information on Rocket Chip, please consult our [technical report](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2016/EECS-2016-17.html).
 
+## Rocket L2 and XSAI generators
+
+Run `make init` to initialize the dependencies. Set `NOOP_HOME` for DiffTest
+and pass `FIRTOOL=/path/to/firtool` to Make if needed. Generate the default Rocket
+system with CoupledL2 or select the CUTE matrix configuration explicitly.
+
+```sh
+export NOOP_HOME="$PWD"
+make sim-verilog
+make sim-verilog FUZZ_TOP=freechips.rocketchip.system.XsaiCuteMain
+```
+
+The previous `RocketCuteMain` entry point forwards to `XsaiCuteMain`.
+For direct Mill commands, use `rocketL2` (formerly `xsai`) or `rocketXsai`
+(formerly `rocketCute`).
+
+The modules share `src/main/scala`. The base `rocketchip` module provides
+the extension interface in `tile/RocketExt.scala`. Two modules build on it
+independently. `rocketL2` owns `system/RocketL2.scala`, `chi/` and `xscache/`.
+`rocketDu` owns `xsai/plugin/` and connects the tile to the generic DU from
+`dependencies/XSAISubSys`.
+
+`rocketXsai` combines both modules in `system/XsaiTopConfigs.scala`.
+`xsai/config/WithXSAI.scala` registers the plugin and configures AMU decoding.
+`xsai/cute/CuteMatrixPort.scala` connects the DU and L2 to the matrix subsystem.
+
 ## RocketChip Dev Meeting
 
 RocketChip development meetings happen every 2 weeks on Wednesday 17:00 – 18:00am CST (Pacific Time - Los Angeles) with meeting notes [here](https://docs.google.com/document/d/1NjDnf-i10QE0y-qI94A67uCspDRdCIS_IRTm4jc0Ycc):

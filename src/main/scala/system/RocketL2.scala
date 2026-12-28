@@ -13,7 +13,7 @@ import xscache.coupledL2._
 import xscache.common.BankBitsKey
 import xscache.chi.{CHIIssue, Issue}
 import utility.{LogUtilsOptionsKey, LogUtilsOptions, PerfCounterOptionsKey, PerfCounterOptions, XSPerfLevel, ChiselDB, Constantin}
-import top.NoLLCCHI2AXI
+import freechips.rocketchip.chi.NoLLCCHI2AXI
 
 trait RocketL2MatrixPort {
   def connect(l2: CoupledL2, upstream: TLNode)(implicit p: Parameters): Unit

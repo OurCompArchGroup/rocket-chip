@@ -15,7 +15,7 @@
   * *************************************************************************************
   */
 
-package top
+package freechips.rocketchip.chi
 
 import chisel3._
 import chisel3.util._
@@ -31,7 +31,7 @@ import xscache.chi._
   *   a continuous write stream can exhaust its credits before returned credits arrive, leaving AXI W bubbles.
   *   The NoLLC bridge selects eight credits to sustain one W beat per cycle, using four extra DAT FIFO entries.
   */
-private[top] class NoLLCReceiverLinkMonitor(
+private[chi] class NoLLCReceiverLinkMonitor(
   rxDatLCreditNum: Int = LCredit2Decoupled.defaultLCreditNum
 )(implicit p: Parameters) extends Module {
   require(rxDatLCreditNum >= 1 && rxDatLCreditNum <= 15, "NoLLC DAT receive credits must be between 1 and 15")

@@ -40,16 +40,21 @@ $(BOOTROM_IMG): $(BOOTROM_SRC)
 
 bootrom: $(BOOTROM_IMG)
 
-ROCKET_MODULE = xsai
-SCALA_DIRS = ./src/main/scala xsai/src/main/scala \
+ROCKET_MODULE = rocketL2
+SCALA_DIRS = src/main/scala \
   dependencies/XSAICache/src/main/scala/coupledL2 \
   dependencies/XSAICache/src/main/scala/xscache dependencies/utility/src/main/scala
-ifeq ($(FUZZ_TOP),freechips.rocketchip.system.RocketCuteMain)
-ROCKET_MODULE = rocketCute
-SCALA_DIRS += xsai/cute/src/main/scala dependencies/CUTE/src/main/scala \
-  dependencies/CUTE/cute-fpe/fpe/src/main/scala/top
+XSAI_TOPS = freechips.rocketchip.system.XsaiCuteMain freechips.rocketchip.system.RocketCuteMain
+ifneq ($(filter $(XSAI_TOPS),$(FUZZ_TOP)),)
+ROCKET_MODULE = rocketXsai
+SCALA_DIRS += dependencies/XSAISubSys/src/main/scala \
+  dependencies/XSAISubSys/dependencies/CUTE/src/main/scala \
+  dependencies/XSAISubSys/dependencies/CUTE/cute-fpe/fpe/src/main/scala/top
 endif
-SCALA_FILE = $(shell find $(SCALA_DIRS) -name '*.scala')
+SCALA_FILE := $(shell find $(SCALA_DIRS) -name '*.scala')
+ifeq ($(ROCKET_MODULE),rocketL2)
+SCALA_FILE := $(filter-out src/main/scala/xsai/% src/main/scala/system/XsaiTopConfigs.scala,$(SCALA_FILE))
+endif
 
 # A different generator can use the same SimTop output path.
 ifneq ($(FUZZ_TOP),$(file <$(RTL_DIR)/.fuzz-top))
@@ -84,6 +89,7 @@ bsp:
 
 init:
 	git submodule update --init
+	git -C dependencies/XSAISubSys submodule update --init dependencies/CUTE
 
 # Below is the original rocket-chip Makefile
 base_dir=$(abspath ./)
