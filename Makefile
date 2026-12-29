@@ -15,7 +15,11 @@ CHISEL_ARGS = --target-dir $(RTL_DIR) \
               --full-stacktrace       \
               $(MILL_ARGS)
 
+ifeq ($(GRHSIM),1)
+CHISEL_TARGET ?= chirrtl
+else
 CHISEL_TARGET ?= systemverilog
+endif
 CHISEL_ARGS += --target $(CHISEL_TARGET)
 ifeq ($(CHISEL_TARGET),systemverilog)
 CHISEL_ARGS += --split-verilog
@@ -65,16 +69,18 @@ ifeq ($(ROCKET_MODULE),rocketL2)
 SCALA_FILE := $(filter-out src/main/scala/xsai/% src/main/scala/system/XsaiTopConfigs.scala,$(SCALA_FILE))
 endif
 
+TOP_RTL = $(if $(filter chirrtl,$(CHISEL_TARGET)),$(TOP_FIR),$(TOP_V))
+
 # A different generator can use the same SimTop output path.
 ifneq ($(CONFIG),$(file <$(RTL_DIR)/.sim-config))
-.PHONY: $(TOP_V)
+.PHONY: $(TOP_RTL)
 endif
 
-$(TOP_V): build.sc Makefile $(SCALA_FILE) $(BOOTROM_IMG)
+$(TOP_RTL): build.sc Makefile $(SCALA_FILE) $(BOOTROM_IMG)
 	mill -i $(ROCKET_MODULE).runMain $(SIM_MAIN) $(CHISEL_ARGS)
-ifeq ($(CHISEL_TARGET),systemverilog)
 	@cp src/main/resources/vsrc/EICG_wrapper.v $(RTL_DIR)
 	@sed -i 's/UNOPTFLAT/LATCH/g' $(RTL_DIR)/EICG_wrapper.v
+ifeq ($(CHISEL_TARGET),systemverilog)
 	@for file in $(RTL_DIR)/*.$(RTL_SUFFIX); do                                  \
 		sed -i -e 's/$$fatal/xs_assert_v2(`__FILE__, `__LINE__)/g' "$$file"; \
 		sed -i -e "s/\$$error(/\$$fwrite(32\'h80000002, /g" "$$file";        \
@@ -82,10 +88,17 @@ ifeq ($(CHISEL_TARGET),systemverilog)
 endif
 	@echo "$(CONFIG)" > $(RTL_DIR)/.sim-config
 
-sim-verilog: $(TOP_V)
+sim-verilog: $(TOP_RTL)
+
+DIFFTEST_MAKE_ARGS = CONFIG= WITH_CHISELDB=0 WITH_CONSTANTIN=0 CHISEL_TARGET=$(CHISEL_TARGET)
+ifeq ($(GRHSIM),1)
+ifeq ($(CHISEL_TARGET),chirrtl)
+DIFFTEST_MAKE_ARGS += RTL_INCLUDE="$(strip $(RTL_INCLUDE) $(RTL_DIR))"
+endif
+endif
 
 emu: sim-verilog
-	@$(MAKE) -C difftest emu CONFIG= WITH_CHISELDB=0 WITH_CONSTANTIN=0
+	@$(MAKE) -C difftest emu $(DIFFTEST_MAKE_ARGS)
 
 simv: sim-verilog
 	@$(MAKE) -C difftest simv CONFIG= WITH_CHISELDB=0 WITH_CONSTANTIN=0
