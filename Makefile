@@ -1,4 +1,9 @@
-FUZZ_TOP ?= freechips.rocketchip.system.RocketL2Main
+# The upstream verilog target takes a Scala config class.
+ifeq ($(MAKECMDGOALS),verilog)
+CONFIG ?= $(CFG_PROJECT).DefaultConfig
+else
+CONFIG ?= xsai
+endif
 BUILD_DIR = $(abspath ./build)
 
 RTL_DIR    = $(BUILD_DIR)/rtl
@@ -40,16 +45,20 @@ $(BOOTROM_IMG): $(BOOTROM_SRC)
 
 bootrom: $(BOOTROM_IMG)
 
-ROCKET_MODULE = rocketL2
 SCALA_DIRS = src/main/scala \
   dependencies/XSAICache/src/main/scala/coupledL2 \
   dependencies/XSAICache/src/main/scala/xscache dependencies/utility/src/main/scala
-XSAI_TOPS = freechips.rocketchip.system.XsaiCuteMain freechips.rocketchip.system.RocketCuteMain
-ifneq ($(filter $(XSAI_TOPS),$(FUZZ_TOP)),)
+ifeq ($(CONFIG),xsai)
+SIM_MAIN = freechips.rocketchip.system.XsaiCuteMain
 ROCKET_MODULE = rocketXsai
 SCALA_DIRS += dependencies/XSAISubSys/src/main/scala \
   dependencies/XSAISubSys/dependencies/CUTE/src/main/scala \
   dependencies/XSAISubSys/dependencies/CUTE/cute-fpe/fpe/src/main/scala/top
+else ifeq ($(CONFIG),rocket)
+ROCKET_MODULE = rocketL2
+SIM_MAIN = freechips.rocketchip.system.RocketL2Main
+else ifneq ($(MAKECMDGOALS),verilog)
+$(error Unknown CONFIG '$(CONFIG)'. Expected xsai or rocket)
 endif
 SCALA_FILE := $(shell find $(SCALA_DIRS) -name '*.scala')
 ifeq ($(ROCKET_MODULE),rocketL2)
@@ -57,12 +66,12 @@ SCALA_FILE := $(filter-out src/main/scala/xsai/% src/main/scala/system/XsaiTopCo
 endif
 
 # A different generator can use the same SimTop output path.
-ifneq ($(FUZZ_TOP),$(file <$(RTL_DIR)/.fuzz-top))
+ifneq ($(CONFIG),$(file <$(RTL_DIR)/.sim-config))
 .PHONY: $(TOP_V)
 endif
 
 $(TOP_V): build.sc Makefile $(SCALA_FILE) $(BOOTROM_IMG)
-	mill -i $(ROCKET_MODULE).runMain $(FUZZ_TOP) $(CHISEL_ARGS)
+	mill -i $(ROCKET_MODULE).runMain $(SIM_MAIN) $(CHISEL_ARGS)
 ifeq ($(CHISEL_TARGET),systemverilog)
 	@cp src/main/resources/vsrc/EICG_wrapper.v $(RTL_DIR)
 	@sed -i 's/UNOPTFLAT/LATCH/g' $(RTL_DIR)/EICG_wrapper.v
@@ -71,15 +80,15 @@ ifeq ($(CHISEL_TARGET),systemverilog)
 		sed -i -e "s/\$$error(/\$$fwrite(32\'h80000002, /g" "$$file";        \
 	done
 endif
-	@echo "$(FUZZ_TOP)" > $(RTL_DIR)/.fuzz-top
+	@echo "$(CONFIG)" > $(RTL_DIR)/.sim-config
 
 sim-verilog: $(TOP_V)
 
 emu: sim-verilog
-	@$(MAKE) -C difftest emu WITH_CHISELDB=0 WITH_CONSTANTIN=0
+	@$(MAKE) -C difftest emu CONFIG= WITH_CHISELDB=0 WITH_CONSTANTIN=0
 
 simv: sim-verilog
-	@$(MAKE) -C difftest simv WITH_CHISELDB=0 WITH_CONSTANTIN=0
+	@$(MAKE) -C difftest simv CONFIG= WITH_CHISELDB=0 WITH_CONSTANTIN=0
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -97,7 +106,6 @@ base_dir=$(abspath ./)
 MODEL ?= TestHarness
 PROJECT ?= freechips.rocketchip.system
 CFG_PROJECT ?= $(PROJECT)
-CONFIG ?= $(CFG_PROJECT).DefaultConfig
 MILL ?= mill
 
 verilog:

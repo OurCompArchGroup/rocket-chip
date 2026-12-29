@@ -7,18 +7,23 @@ the RISC-V Rocket Core. For more information on Rocket Chip, please consult our 
 ## Rocket L2 and XSAI generators
 
 Run `make init` to initialize the dependencies. Set `NOOP_HOME` for DiffTest
-and pass `FIRTOOL=/path/to/firtool` to Make if needed. Generate the default Rocket
-system with CoupledL2 or select the CUTE matrix configuration explicitly.
+and pass `FIRTOOL=/path/to/firtool` to Make if needed. The default simulation
+includes Rocket, CoupledL2 and the XSAI CUTE matrix subsystem.
 
 ```sh
 export NOOP_HOME="$PWD"
-make sim-verilog
-make sim-verilog FUZZ_TOP=freechips.rocketchip.system.XsaiCuteMain
+make emu                 # XSAI (default)
+make emu CONFIG=xsai     # Explicit XSAI selection
+make emu CONFIG=rocket   # Rocket and CoupledL2 only
 ```
 
-The previous `RocketCuteMain` entry point forwards to `XsaiCuteMain`.
-For direct Mill commands, use `rocketL2` (formerly `xsai`) or `rocketXsai`
-(formerly `rocketCute`).
+The same choices apply to `make sim-verilog` and `make simv`. Switching
+configurations regenerates the shared RTL. Each invocation defaults to
+`xsai` unless you set `CONFIG`. The upstream `make verilog` target still
+takes a Scala configuration class.
+
+For direct Mill commands, use `rocketXsai.runMain freechips.rocketchip.system.XsaiCuteMain`
+or `rocketL2.runMain freechips.rocketchip.system.RocketL2Main`.
 
 The modules share `src/main/scala`. The base `rocketchip` module provides
 the extension interface in `tile/RocketExt.scala`. Two modules build on it

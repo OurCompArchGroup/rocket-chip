@@ -124,6 +124,6 @@ object RocketL2Main {
   def main(args: Array[String]): Unit = {
     ChiselDB.init(false)
     Constantin.init(false)
-    FuzzMain.generate(args, new RocketL2Config)
+    SimGenerator.generate(args, new RocketL2Config)
   }
 }

@@ -13,7 +13,7 @@ import freechips.rocketchip.subsystem._
 import freechips.rocketchip.util.AsyncResetReg
 import org.chipsalliance.cde.config.{Config, Parameters}
 
-class ExampleFuzzSystem(implicit p: Parameters) extends RocketSubsystem
+class RocketSystem(implicit p: Parameters) extends RocketSubsystem
   with CanHaveMasterAXI4MemPort
 {
   // optionally add ROM devices
@@ -31,17 +31,17 @@ class ExampleFuzzSystem(implicit p: Parameters) extends RocketSubsystem
     port
   }}
 
-  override lazy val module = new ExampleFuzzSystemImp(this)
+  override lazy val module = new RocketSystemImp(this)
 }
 
-class ExampleFuzzSystemImp[+L <: ExampleFuzzSystem](_outer: L) extends RocketSubsystemModuleImp(_outer)
+class RocketSystemImp[+L <: RocketSystem](_outer: L) extends RocketSubsystemModuleImp(_outer)
   with HasRTCModuleImp {
   val uart = IO(new UARTIO)
   uart <> _outer.uartPort.getWrappedValue
 }
 
-class ExampleFuzzSystemSim(implicit p: Parameters) extends Module with HasDiffTestInterfaces {
-  val ldut = LazyModule(new ExampleFuzzSystem)
+class RocketSystemSim(implicit p: Parameters) extends Module with HasDiffTestInterfaces {
+  val ldut = LazyModule(new RocketSystem)
   val dut = Module(ldut.module)
 
   ldut.io_clocks.get.elements.values.foreach(_.clock := clock)
@@ -63,7 +63,7 @@ class ExampleFuzzSystemSim(implicit p: Parameters) extends Module with HasDiffTe
   override def cpuName: Option[String] = Some("ROCKET_CHIP")
 }
 
-class FuzzConfig extends Config(
+class RocketSimConfig extends Config(
   new WithNBigCores(1).alter((site, _, up) => {
     case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site).map {
       case tp: RocketTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
@@ -100,5 +100,5 @@ class FuzzConfig extends Config(
 )
 
 class XSAIConfig extends Config(
-  new RocketCoreConfig(_.copy(haveFSDirty = true)) ++ new FuzzConfig
+  new RocketCoreConfig(_.copy(haveFSDirty = true)) ++ new RocketSimConfig
 )

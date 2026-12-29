@@ -12,11 +12,11 @@ object XsaiCuteMain {
   def main(args: Array[String]): Unit = {
     ChiselDB.init(false)
     Constantin.init(false)
-    FuzzMain.generate(args, new XsaiCuteConfig)
+    SimGenerator.generate(args, new XsaiCuteConfig)
   }
 }
 
-// Compatibility entry point for existing FUZZ_TOP overrides.
+// Compatibility entry point for direct Mill callers.
 object RocketCuteMain {
   def main(args: Array[String]): Unit = XsaiCuteMain.main(args)
 }
