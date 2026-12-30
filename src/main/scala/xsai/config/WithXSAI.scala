@@ -10,18 +10,20 @@ import xsai.top.CuteMatrixSubsystemParams
 import _root_.cute.CuteParamsKey
 
 case class XsaiParams(
-  subsystem:   CuteMatrixSubsystemParams = CuteMatrixSubsystemParams(),
-  uTlbEntries: Int = 16,
+  subsystem:       CuteMatrixSubsystemParams = CuteMatrixSubsystemParams(),
+  extTlbEntries:   Int = 16,
+  bypassMmu:       Boolean = false,
 )
 
 class WithXSAI(xsaiParams: XsaiParams = XsaiParams()) extends Config({
   val subSysParams = xsaiParams.subsystem
   val duParams = subSysParams.toDuParams(
-    commitWidth   = 1,
-    tagBits       = 2,
-    paBits        = 48,
+    commitWidth          = 1,
+    tagBits              = 2,
+    paBits               = 48,
     allowSameCycleCommit = true,
-  )
+    bypassMmu            = xsaiParams.bypassMmu,
+  ).copy(extTlbEntries = xsaiParams.extTlbEntries)
   val decodeRows = AmuEncodings.entries.map(row =>
     RocketExtDecodeRow(row.pat, row.src1, row.src2, row.rfWen)
   )
@@ -32,7 +34,6 @@ class WithXSAI(xsaiParams: XsaiParams = XsaiParams()) extends Config({
     decodeOp    = AmuEncodings.decodeOp,
     isExtCsr    = AmuCSRs.isMatrixCsr,
     duParams    = duParams,
-    uTlbEntries = xsaiParams.uTlbEntries,
   ))
   new Config((site, here, up) => {
     case RocketL2MatrixPortKey => Some(new CuteMatrixPort(plugin, subSysParams))

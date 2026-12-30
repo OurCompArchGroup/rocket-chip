@@ -15,7 +15,6 @@ case class DecoupledCoreSpec[T <: Data](
   decodeOp:        UInt => UInt,
   isExtCsr:        UInt => Bool,
   duParams:        DuParams,
-  uTlbEntries:     Int     = 16,
   enableMstatusMS: Boolean = true,
 )
 
@@ -70,7 +69,6 @@ class DecoupledCorePlugin[T <: Data](val spec: DecoupledCoreSpec[T]) extends Roc
     du.io.retire.redirect.bits := 0.U
     du.io.retire.flushSelf := true.B
     du.io.exec.abort := extIO.abort
-    du.io.sfence := tile.core.io.imem.sfence.valid
 
     // WB replays until a response is available. Issue once and retain an
     // asynchronous completion across the bubbles before the next WB attempt.
@@ -105,7 +103,7 @@ class DecoupledCorePlugin[T <: Data](val spec: DecoupledCoreSpec[T]) extends Roc
       completed := false.B
     }
 
-    val mmu = Module(new RocketMmuAdapter(spec.uTlbEntries)(tile.outer.dcache.node.edges.out.head, p))
+    val mmu = Module(new RocketMmuAdapter(spec.duParams.protocol.paBits)(tile.outer.dcache.node.edges.out.head, p))
     mmu.io.port <> du.io.translation
     mmu.io.abort := extIO.abort
     mmu.io.sfence := tile.core.io.imem.sfence
