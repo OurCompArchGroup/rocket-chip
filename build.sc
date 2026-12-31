@@ -111,10 +111,11 @@ object difftest extends Difftest
 def scalaRoot = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "src" / "main" / "scala"
 def l2Sources = Seq(scalaRoot / "chi", scalaRoot / "xscache", scalaRoot / "system" / "RocketL2.scala")
 def xsaiTop = scalaRoot / "system" / "XsaiTopConfigs.scala"
+def zhuJiangTop = scalaRoot / "system" / "RocketZhuJiang.scala"
 
 object rocketchip extends RocketChip {
   override def sources = T.sources {
-    val optional = l2Sources ++ Seq(scalaRoot / "xsai", xsaiTop)
+    val optional = l2Sources ++ Seq(scalaRoot / "xsai", xsaiTop, zhuJiangTop)
     val base = os.list(scalaRoot).flatMap {
       case dir if dir.last == "system" => os.list(dir)
       case path => Seq(path)
@@ -392,4 +393,24 @@ object rocketXsai extends SbtModule with HasChisel {
   }
   override def moduleDeps = Seq(rocketL2, rocketDu, xsaiAmu, xsaiCute)
   override def scalacOptions = T(super.scalacOptions() ++ Agg("-language:reflectiveCalls", "-Ymacro-annotations"))
+}
+
+// Only the ZhuJiang configuration needs the nested XSAICache submodule.
+object rocketZhuJiang extends SbtModule with HasChisel {
+  def scalaVersion = T(v.scala)
+  def chiselIvy = Some(v.chisel._1)
+  def chiselPluginIvy = Some(v.chisel._2)
+  override def moduleDeps = Seq(rocketXsai)
+  override def scalacOptions = T(super.scalacOptions() ++ Agg("-language:reflectiveCalls", "-Ymacro-annotations"))
+  override def sources = T.sources {
+    val cache = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "dependencies" / "XSAICache"
+    val zj = cache / "ZhuJiang"
+    // SimGenerator uses ChiselStage directly and does not need xs-utils' custom XsStage.
+    val sources = Seq(zj, zj / "xs-utils").flatMap(root => os.walk(root / "src" / "main" / "scala"))
+      .filter(f => f.ext == "scala" && f.last != "XsStage.scala")
+    // XSAICache keeps its reusable CHI and AXI4 bridge traits in the test source tree.
+    (sources ++ Seq(cache / "src" / "test" / "scala" / "ZhuJiangBridge.scala",
+      cache / "src" / "main" / "scala" / "zhujiang" / "perf",
+      zhuJiangTop)).map(PathRef(_))
+  }
 }

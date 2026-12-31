@@ -8,13 +8,14 @@ the RISC-V Rocket Core. For more information on Rocket Chip, please consult our 
 
 Run `make init` to initialize the dependencies. Set `NOOP_HOME` for DiffTest
 and pass `FIRTOOL=/path/to/firtool` to Make if needed. The default simulation
-includes Rocket, CoupledL2 and the XSAI CUTE matrix subsystem.
+includes Rocket, CoupledL2, the XSAI CUTE matrix subsystem and ZhuJiang
+with a 16 MiB LLC.
 
 ```sh
 export NOOP_HOME="$PWD"
-make emu                 # XSAI (default)
-make emu CONFIG=xsai     # Explicit XSAI selection
-make emu CONFIG=rocket   # Rocket and CoupledL2 only
+make emu                     # CONFIG=xsai, with ZhuJiang
+make emu CONFIG=xsai-noLLC    # XSAI with the direct CHI-to-AXI bridge
+make emu CONFIG=rocket        # Rocket and CoupledL2 only
 ```
 
 The same choices apply to `make sim-verilog` and `make simv`. Switching
@@ -22,8 +23,17 @@ configurations regenerates the shared RTL. Each invocation defaults to
 `xsai` unless you set `CONFIG`. The upstream `make verilog` target still
 takes a Scala configuration class.
 
-For direct Mill commands, use `rocketXsai.runMain freechips.rocketchip.system.XsaiCuteMain`
-or `rocketL2.runMain freechips.rocketchip.system.RocketL2Main`.
+All three simulation configurations default to 8 GiB of RAM starting at
+`0x80000000`. Set `SIM_MEM_SIZE` in GiB when generating RTL. The emulator
+defaults to 8 GiB. Pass a matching `--ram-size` when changing the RTL size.
+Software simulation and Palladium share the static AXI burst RAM.
+Set `DRAMSIM3_HOME` and pass `WITH_DRAMSIM3=1` to replace it with
+DRAMsim3. The ZhuJiang configuration uses SystemVerilog for GRHSIM.
+
+The corresponding Mill entry points are
+`rocketZhuJiang.runMain freechips.rocketchip.system.XsaiZhuJiangMain`,
+`rocketXsai.runMain freechips.rocketchip.system.XsaiCuteMain` and
+`rocketL2.runMain freechips.rocketchip.system.RocketL2Main`, respectively.
 
 The modules share `src/main/scala`. The base `rocketchip` module provides
 the extension interface in `tile/RocketExt.scala`. Two modules build on it
