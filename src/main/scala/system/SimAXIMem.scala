@@ -44,6 +44,20 @@ object SimAXIMem {
     }.toSeq
   }
 
+  def connectSimMemory(dut: CanHaveMasterAXI4MemPort, dynamicLatency: Boolean)(implicit p: Parameters): Unit = {
+    require(dut.mem_axi4.size == 1, "Simulation RAM requires a single external AXI memory port")
+    val mem = p(ExtMem).get.master
+    val port = dut.mem_axi4.head
+    require(mem.base + mem.size <= (BigInt(1) << port.params.addrBits), "AXI address width cannot cover RAM")
+    if (dynamicLatency) {
+      val slave = dut.memAXI4Node.portParams.head
+      val burstLen = slave.maxTransfer / slave.beatBytes
+      Module(new SimDRAM(port.params, mem.base, mem.size, burstLen)).in <> port
+    } else {
+      Module(new SimAXI4RAM(port.params, mem.base, mem.size)).in <> port
+    }
+  }
+
   def connectMem(dut: CanHaveMasterAXI4MemPort)(implicit p: Parameters): Seq[SimAXIMem] = {
     dut.mem_axi4.zip(dut.memAXI4Node.in).map { case (io, (_, edge)) =>
       val mem = LazyModule(new SimAXIMem(edge, base = p(ExtMem).get.master.base, size = p(ExtMem).get.master.size))

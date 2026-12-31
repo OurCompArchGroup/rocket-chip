@@ -15,7 +15,10 @@ CHISEL_ARGS = --target-dir $(RTL_DIR) \
               --full-stacktrace       \
               $(MILL_ARGS)
 
-ifeq ($(GRHSIM),1)
+# ZhuJiang uses FullAsyncResetAnnotation, which GRHSIM cannot ingest directly.
+ifeq ($(CONFIG),xsai)
+CHISEL_TARGET ?= systemverilog
+else ifeq ($(GRHSIM),1)
 CHISEL_TARGET ?= chirrtl
 else
 CHISEL_TARGET ?= systemverilog
@@ -52,27 +55,56 @@ bootrom: $(BOOTROM_IMG)
 SCALA_DIRS = src/main/scala \
   dependencies/XSAICache/src/main/scala/coupledL2 \
   dependencies/XSAICache/src/main/scala/xscache dependencies/utility/src/main/scala
-ifeq ($(CONFIG),xsai)
-SIM_MAIN = freechips.rocketchip.system.XsaiCuteMain
-ROCKET_MODULE = rocketXsai
+ifneq ($(filter xsai xsai-noLLC,$(CONFIG)),)
 SCALA_DIRS += dependencies/XSAISubSys/src/main/scala \
   dependencies/XSAISubSys/dependencies/CUTE/src/main/scala \
   dependencies/XSAISubSys/dependencies/CUTE/cute-fpe/fpe/src/main/scala/top
+ifeq ($(CONFIG),xsai)
+SIM_MAIN = freechips.rocketchip.system.XsaiZhuJiangMain
+ROCKET_MODULE = rocketZhuJiang
+ZJ_DIR = dependencies/XSAICache/ZhuJiang
+SCALA_DIRS += $(ZJ_DIR)/src/main/scala $(ZJ_DIR)/xs-utils/src/main/scala \
+  dependencies/XSAICache/src/main/scala/zhujiang/perf \
+  dependencies/XSAICache/src/test/scala/ZhuJiangBridge.scala
+else
+SIM_MAIN = freechips.rocketchip.system.XsaiCuteMain
+ROCKET_MODULE = rocketXsai
+endif
 else ifeq ($(CONFIG),rocket)
 ROCKET_MODULE = rocketL2
 SIM_MAIN = freechips.rocketchip.system.RocketL2Main
 else ifneq ($(MAKECMDGOALS),verilog)
-$(error Unknown CONFIG '$(CONFIG)'. Expected xsai or rocket)
+$(error Unknown CONFIG '$(CONFIG)'. Expected xsai, xsai-noLLC or rocket)
 endif
 SCALA_FILE := $(shell find $(SCALA_DIRS) -name '*.scala')
+ifneq ($(CONFIG),xsai)
+SCALA_FILE := $(filter-out src/main/scala/system/RocketZhuJiang.scala,$(SCALA_FILE))
+endif
 ifeq ($(ROCKET_MODULE),rocketL2)
 SCALA_FILE := $(filter-out src/main/scala/xsai/% src/main/scala/system/XsaiTopConfigs.scala,$(SCALA_FILE))
 endif
 
 TOP_RTL = $(if $(filter chirrtl,$(CHISEL_TARGET)),$(TOP_FIR),$(TOP_V))
 
-# A different generator can use the same SimTop output path.
-ifneq ($(CONFIG),$(file <$(RTL_DIR)/.sim-config))
+ifeq ($(WITH_DRAMSIM3),1)
+ifndef DRAMSIM3_HOME
+$(error DRAMSIM3_HOME is not set)
+endif
+CHISEL_ARGS += --with-dramsim3
+endif
+
+ifeq ($(PLDM),1)
+ifeq ($(WITH_DRAMSIM3),1)
+$(error PLDM=1 requires WITH_DRAMSIM3=0 for the no-DPI memory model)
+endif
+endif
+
+SIM_MEM_SIZE ?= 8
+CHISEL_ARGS += --sim-mem-size=$(SIM_MEM_SIZE)
+
+# FIRRTL and SystemVerilog share generated DiffTest files in the same build directory.
+SIM_CONFIG = $(CONFIG)-$(CHISEL_TARGET)-$(SIM_MEM_SIZE)g$(if $(filter 1,$(WITH_DRAMSIM3)),-dramsim3)$(if $(filter 1,$(PLDM)),-pldm)
+ifneq ($(SIM_CONFIG),$(file <$(RTL_DIR)/.sim-config))
 .PHONY: $(TOP_RTL)
 endif
 
@@ -86,7 +118,7 @@ ifeq ($(CHISEL_TARGET),systemverilog)
 		sed -i -e "s/\$$error(/\$$fwrite(32\'h80000002, /g" "$$file";        \
 	done
 endif
-	@echo "$(CONFIG)" > $(RTL_DIR)/.sim-config
+	@echo "$(SIM_CONFIG)" > $(RTL_DIR)/.sim-config
 
 sim-verilog: $(TOP_RTL)
 
@@ -112,6 +144,9 @@ bsp:
 init:
 	git submodule update --init
 	git -C dependencies/XSAISubSys submodule update --init dependencies/CUTE
+ifeq ($(CONFIG),xsai)
+	git -C dependencies/XSAICache submodule update --init ZhuJiang
+endif
 
 # Below is the original rocket-chip Makefile
 base_dir=$(abspath ./)

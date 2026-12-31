@@ -11,7 +11,7 @@ import freechips.rocketchip.resources.BigIntHexContext
 import freechips.rocketchip.rocket.{RocketCoreConfig, WithNBigCores}
 import freechips.rocketchip.subsystem._
 import freechips.rocketchip.util.AsyncResetReg
-import org.chipsalliance.cde.config.{Config, Parameters}
+import org.chipsalliance.cde.config.{Config, Field, Parameters}
 
 class RocketSystem(implicit p: Parameters) extends RocketSubsystem
   with CanHaveMasterAXI4MemPort
@@ -40,6 +40,9 @@ class RocketSystemImp[+L <: RocketSystem](_outer: L) extends RocketSubsystemModu
   uart <> _outer.uartPort.getWrappedValue
 }
 
+case object SimMemSize extends Field[BigInt](BigInt(8) << 30)
+case object UseDRAMSim extends Field[Boolean](false)
+
 class RocketSystemSim(implicit p: Parameters) extends Module with HasDiffTestInterfaces {
   val ldut = LazyModule(new RocketSystem)
   val dut = Module(ldut.module)
@@ -53,7 +56,7 @@ class RocketSystemSim(implicit p: Parameters) extends Module with HasDiffTestInt
   uart <> dut.uart
   override def connectTopIOs(top: DifftestTopIO): Unit = { top.uart <> uart }
 
-  SimAXIMem.connectMem(ldut)
+  SimAXIMem.connectSimMemory(ldut, dynamicLatency = p(UseDRAMSim))
   val success = WireInit(false.B)
   Debug.connectDebug(ldut.debug, ldut.resetctrl, ldut.psd, clock, reset.asBool, success)
 
@@ -89,7 +92,7 @@ class RocketSimConfig extends Config(
     ))
     case ExtMem => Some(MemoryPortParams(MasterPortParams(
       base = x"8000_0000",
-      size = x"8000_0000",
+      size = site(SimMemSize),
       beatBytes = site(MemoryBusKey).beatBytes,
       idBits = 4), 1))
     case ControlBusKey => up(ControlBusKey, site).copy(
